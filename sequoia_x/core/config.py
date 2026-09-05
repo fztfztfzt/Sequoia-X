@@ -8,6 +8,13 @@ class Settings(BaseSettings):
     start_date: str = "2024-01-01"
     feishu_webhook_url: str  # 必填字段，缺失时抛出 ValidationError
     strategy_webhooks: dict[str, str] = {}
+    # WxPusher 配置（参考 Auto_Get_Stock_Info/config/config.yaml 的 wxpusher 段）
+    wxpusher_app_token: str = ""     # 在 wxpusher.zjiecode.com 创建应用获取
+    wxpusher_uids: str = ""          # 逗号分隔的接收用户 UID 列表
+    wxpusher_topic_ids: str = ""     # 逗号分隔的主题 ID 列表（可选，群发用）
+    # Kim 网关配置（参考 game-watchman/c7KimRobot.py：C7 KIM 代理网关私聊）
+    kim_gateway_url: str = "http://172.28.212.159:5000"  # KIM 代理网关地址
+    kim_username: str = "fangzhengtao"                   # 私聊目标用户名
 
     model_config = SettingsConfigDict(
         env_file=".env",

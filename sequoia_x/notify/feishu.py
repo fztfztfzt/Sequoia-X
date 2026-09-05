@@ -39,18 +39,10 @@ class FeishuNotifier:
 
     @staticmethod
     def _get_stock_names(symbols: list[str]) -> dict[str, str]:
-        """通过 baostock 批量查询股票名称，返回 {code: name} 映射。"""
-        import baostock as bs
-        bs.login()
-        mapping = {}
-        for code in symbols:
-            prefix = "sh" if code.startswith(("6", "9")) else "sz"
-            rs = bs.query_stock_basic(code=f"{prefix}.{code}")
-            while rs.next():
-                row = rs.get_row_data()
-                mapping[code] = row[1]  # 第2个字段是股票名称
-        bs.logout()
-        return mapping
+        """查询股票名称（腾讯行情接口），返回 {code: name}。"""
+        from sequoia_x.notify.stock_names import get_stock_names
+
+        return get_stock_names(symbols)
 
     def _build_card(self, symbols: list[str], strategy_name: str) -> dict:
         today = date.today().strftime("%Y-%m-%d")
@@ -60,7 +52,7 @@ class FeishuNotifier:
         for code in symbols:
             xq_code = self._to_xueqiu_code(code)
             name = names.get(code, xq_code)
-            links.append(f"[{name}](https://xueqiu.com/S/{xq_code})")
+            links.append(f"[{name} {code}](https://xueqiu.com/S/{xq_code})")
 
         symbol_text = " ".join(links) if links else "（无选股结果）"
 
@@ -94,26 +86,13 @@ class FeishuNotifier:
             },
         }
 
-    def send(
+    def _send_feishu(
         self,
         symbols: list[str],
         strategy_name: str,
-        webhook_key: str = "default",
-    ) -> None:
-        """
-        将选股结果格式化为飞书卡片消息并 POST 至对应 Webhook。
-
-        根据 webhook_key 从 Settings 中查找专属 URL；
-        若未配置，则 fallback 到 feishu_webhook_url。
-
-        Args:
-            symbols: 选股结果代码列表。
-            strategy_name: 策略名称，用于卡片标题。
-            webhook_key: 策略标识，用于路由到对应飞书机器人。
-
-        Raises:
-            不抛出异常，HTTP 失败时记录 ERROR 日志。
-        """
+        webhook_key: str,
+    ) -> bool:
+        """通过飞书 Webhook 推送选股结果，返回是否成功。"""
         url = self.settings.get_webhook_url(webhook_key)
         payload = self._build_card(symbols, strategy_name)
 
@@ -133,8 +112,46 @@ class FeishuNotifier:
                     f"飞书推送失败 [{webhook_key}] "
                     f"HTTP状态={resp.status_code} 飞书响应={resp.text}"
                 )
-            else:
-                logger.info(f"飞书推送成功 [{webhook_key}]，共 {len(symbols)} 只股票")
+                return False
+            logger.info(f"飞书推送成功 [{webhook_key}]，共 {len(symbols)} 只股票")
+            return True
 
         except requests.RequestException as exc:
             logger.error(f"飞书推送请求异常 [{webhook_key}]：{exc}")
+            return False
+
+    def send(
+        self,
+        symbols: list[str],
+        strategy_name: str,
+        webhook_key: str = "default",
+    ) -> None:
+        """
+        推送选股结果。
+
+        通道优先级：
+          1. 配置了 Kim 网关（gateway_url + username）则优先私聊推送 Kim；
+             失败时回退 WxPusher。
+          2. 配置了 WxPusher（appToken + UID/主题）则推送微信；
+             失败时回退到飞书 Webhook。
+          3. 未配置以上通道则直接走飞书。
+          4. 全部失败时记录 ERROR 日志，不抛出异常。
+
+        Args:
+            symbols: 选股结果代码列表。
+            strategy_name: 策略名称，用于卡片标题。
+            webhook_key: 策略标识，用于路由到对应飞书机器人。
+
+        Raises:
+            不抛出异常，推送失败时记录 ERROR 日志。
+        """
+        from sequoia_x.notify.kim import KimNotifier
+        from sequoia_x.notify.wxpusher import WxPusherNotifier
+
+        if KimNotifier(self.settings).send(symbols, strategy_name, webhook_key):
+            return
+
+        if WxPusherNotifier(self.settings).send(symbols, strategy_name, webhook_key):
+            return
+
+        self._send_feishu(symbols, strategy_name, webhook_key)

@@ -17,7 +17,27 @@ def make_settings(webhook_url: str = "https://example.com/default") -> Settings:
         db_path="data/test.db",
         start_date="2024-01-01",
         feishu_webhook_url=webhook_url,
+        # 显式清空可选推送通道，避免测试从 .env 加载真实配置触发网络请求
+        kim_gateway_url="",
+        kim_username="",
+        wxpusher_app_token="",
+        wxpusher_uids="",
+        wxpusher_topic_ids="",
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_baostock(monkeypatch) -> None:
+    """测试中屏蔽 baostock 网络调用（股票名称直接按代码回填）。"""
+    from sequoia_x.notify.kim import KimNotifier
+    from sequoia_x.notify.wxpusher import WxPusherNotifier
+
+    for cls in (FeishuNotifier, KimNotifier, WxPusherNotifier):
+        monkeypatch.setattr(
+            cls,
+            "_get_stock_names",
+            staticmethod(lambda symbols: {s: s for s in symbols}),
+        )
 
 
 # Feature: sequoia-x-v2, Property 10: 飞书通知包含所有选股结果

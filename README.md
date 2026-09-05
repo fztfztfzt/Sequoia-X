@@ -57,6 +57,7 @@ pip install .
 ```bash
 cp .env.example .env
 # 编辑 .env，填写飞书 Webhook URL
+# 可选：配置 WXPUSHER_APP_TOKEN / WXPUSHER_UIDS 后，推送优先走微信（WxPusher），失败自动回退飞书
 ```
 
 ### 3. 首次回填历史数据

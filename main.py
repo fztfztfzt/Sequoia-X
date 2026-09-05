@@ -10,10 +10,10 @@ import sys
 from dotenv import load_dotenv
 load_dotenv()
 
-from datetime import date
+from datetime import date, datetime, time as dtime
 
 import socket
-socket.setdefaulttimeout(10.0)
+socket.setdefaulttimeout(20.0)
 
 from sequoia_x.core.config import get_settings
 from sequoia_x.core.logger import get_logger
@@ -27,6 +27,19 @@ from sequoia_x.strategy.turtle_trade import TurtleTradeStrategy
 from sequoia_x.strategy.uptrend_limit_down import UptrendLimitDownStrategy
 from sequoia_x.strategy.rps_breakout import RpsBreakoutStrategy
 from sequoia_x.strategy.private_placement import PrivatePlacementStrategy
+from sequoia_x.strategy.zge import ZGeStrategy
+
+
+def _is_trading_session(now: datetime | None = None) -> bool:
+    """判断当前是否处于 A 股交易时段（工作日 9:30-15:00）。
+
+    盘中当日 K 线未定型，跳过增量拉取可避免盘中数据污染日线库；
+    法定节假日按工作日近似处理（当日无成交数据时 sync 自然为空）。
+    """
+    now = now or datetime.now()
+    if now.weekday() >= 5:
+        return False
+    return dtime(9, 30) <= now.time() <= dtime(15, 0)
 
 
 def main() -> None:
@@ -35,6 +48,11 @@ def main() -> None:
         "--backfill",
         action="store_true",
         help="回填模式：通过 baostock 拉取全市场历史 K 线（约12分钟）",
+    )
+    parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="跳过数据增量更新，直接用本地数据跑策略",
     )
     args = parser.parse_args()
 
@@ -57,20 +75,27 @@ def main() -> None:
             logger.info("Sequoia-X V2 回填模式运行完成")
             return
 
-        # ── 日常模式：单次 API 补今天 + 策略 + 推送 ──
-        logger.info("开始拉取最新快照...")
-        count = engine.sync_today_bulk()
-        logger.info(f"快照同步完成，写入 {count} 只股票")
+        # ── 日常模式：盘中/--no-sync 跳过数据拉取，其余情况增量补数据 + 策略 + 推送 ──
+        if args.no_sync or _is_trading_session():
+            logger.info("跳过数据拉取，直接执行策略（使用本地数据）")
+        else:
+            logger.info("开始拉取最新快照...")
+            count = engine.sync_today_bulk()
+            logger.info(f"快照同步完成，写入 {count} 只股票")
 
         # 4. 策略列表（新增策略在此追加即可）
+        # ── 旧策略已临时停用（取消注释即可恢复）──
+        # strategies: list[BaseStrategy] = [
+        #     MaVolumeStrategy(engine=engine, settings=settings),
+        #     TurtleTradeStrategy(engine=engine, settings=settings),
+        #     HighTightFlagStrategy(engine=engine, settings=settings),
+        #     LimitUpShakeoutStrategy(engine=engine, settings=settings),
+        #     UptrendLimitDownStrategy(engine=engine, settings=settings),
+        #     RpsBreakoutStrategy(engine=engine, settings=settings),
+        #     PrivatePlacementStrategy(engine=engine, settings=settings),
+        # ]
         strategies: list[BaseStrategy] = [
-            MaVolumeStrategy(engine=engine, settings=settings),
-            TurtleTradeStrategy(engine=engine, settings=settings),
-            HighTightFlagStrategy(engine=engine, settings=settings),
-            LimitUpShakeoutStrategy(engine=engine, settings=settings),
-            UptrendLimitDownStrategy(engine=engine, settings=settings),
-            RpsBreakoutStrategy(engine=engine, settings=settings),
-            PrivatePlacementStrategy(engine=engine, settings=settings),
+            ZGeStrategy(engine=engine, settings=settings),
         ]
 
         notifier = FeishuNotifier(settings)
