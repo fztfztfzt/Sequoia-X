@@ -218,11 +218,14 @@ class DataEngine:
 
     # ── 数据同步 ──
 
-    def sync_today_bulk(self) -> int:
+    def sync_today_bulk(self, only_symbols: set[str] | None = None) -> int:
         """单进程顺序通过 baostock 拉取增量数据（后复权），写入 SQLite。
 
         顺序拉取较慢但更稳，避免多进程高频请求触发 baostock 服务端限流。
         以最近交易日为增量终点，周末/节假日运行不会白查已最新的股票。
+
+        only_symbols：非 None 时只同步这些股票（自选池日常增量用，约 2 分钟）；
+        None 同步全市场（约 40 分钟，策略用不到时无需每日跑）。
         """
         from datetime import date, timedelta
 
@@ -239,7 +242,11 @@ class DataEngine:
             logger.warning("本地无股票数据，请先执行 --backfill")
             return 0
 
+        skipped = 0
         for symbol, last_date in rows:
+            if only_symbols is not None and symbol not in only_symbols:
+                skipped += 1
+                continue
             if last_date and last_date >= last_trade_date:
                 continue
             start = last_trade_date
@@ -251,7 +258,8 @@ class DataEngine:
             logger.info("所有股票已是最新，无需更新")
             return 0
 
-        logger.info(f"需要更新 {len(tasks)} 只股票，单进程顺序拉取（慢但稳）...")
+        scope = f"自选池 {len(tasks)} 只" if only_symbols is not None else f"{len(tasks)} 只（全市场）"
+        logger.info(f"需要更新 {scope}，单进程顺序拉取（慢但稳）...")
 
         all_rows, fail_count = _bs_fetch_batch(tasks)
 

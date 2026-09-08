@@ -43,6 +43,23 @@ def _is_trading_session(now: datetime | None = None) -> bool:
     return dtime(9, 30) <= now.time() <= dtime(15, 0)
 
 
+def _load_watchlist_codes(path: str = "data/watchlist.txt") -> set[str]:
+    """读取自选股清单，返回 6 位代码集合（与策略 _load_watchlist 同口径）。"""
+    import re
+
+    codes = set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"(SH|SZ)(\d{6})", line.strip())
+                if m:
+                    codes.add(m.group(2))
+    except FileNotFoundError:
+        logger.warning(f"自选股清单不存在：{path}，本次将全市场同步")
+        return set()
+    return codes
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sequoia-X V2 选股系统")
     parser.add_argument(
@@ -54,6 +71,11 @@ def main() -> None:
         "--no-sync",
         action="store_true",
         help="跳过数据增量更新，直接用本地数据跑策略",
+    )
+    parser.add_argument(
+        "--full-sync",
+        action="store_true",
+        help="同步全市场行情（约40分钟）；缺省只同步自选池（约2分钟，策略够用）",
     )
     args = parser.parse_args()
 
@@ -80,9 +102,16 @@ def main() -> None:
         if args.no_sync or _is_trading_session():
             logger.info("跳过数据拉取，直接执行策略（使用本地数据）")
         else:
-            logger.info("开始拉取最新快照...")
-            count = engine.sync_today_bulk()
-            logger.info(f"快照同步完成，写入 {count} 只股票")
+            if args.full_sync:
+                logger.info("开始拉取全市场快照（约40分钟）...")
+                count = engine.sync_today_bulk()
+                logger.info(f"快照同步完成，写入 {count} 条数据")
+            else:
+                # 默认只同步自选池（策略只用这些票，约2分钟）；全市场用 --full-sync
+                watch = _load_watchlist_codes()
+                logger.info(f"开始拉取自选池快照（{len(watch)} 只，约2分钟；全市场用 --full-sync）...")
+                count = engine.sync_today_bulk(only_symbols=watch)
+                logger.info(f"自选池同步完成，写入 {count} 条数据")
 
         # 4. 策略列表（新增策略在此追加即可）
         # ── 旧策略已停用（取消注释即可恢复）──
