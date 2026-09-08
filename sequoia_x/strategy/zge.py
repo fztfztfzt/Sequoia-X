@@ -35,10 +35,26 @@ class ZGeStrategy(BaseStrategy):
     webhook_key: str = "zge"
     _MIN_BARS: int = 130  # 至少需要 130 根 K 线（MA114 + MACD 预热）
     _MAX_GAP_DAYS: int = 15  # 最近 K 线间最大允许间隔（天）；国庆/春节长假可超 7 天，超过视为数据断层
-    _SIGNAL_WINDOW: int = 5  # B1 信号窗口（交易日），三个条件可在窗口内先后出现
-    _MIN_SCORE: int = 60  # 质量分入选门槛
+    _SIGNAL_WINDOW: int = 11  # B1 信号窗口（交易日）；自选池口径放宽，容纳突破后 10 日内的深超卖
+    _MIN_SCORE: int = 40  # 质量分入选门槛（自选池放宽）
     _MAX_DRAWDOWN: float = 15.0  # 距 10 日高点最大回调（%），超过视为突破失败
     _SECTOR_CAP: int = 3  # 同板块最多入选数量
+
+    @staticmethod
+    def _load_watchlist(path: str = "data/watchlist.txt") -> set[str]:
+        """读取自选股清单（代码 名称，Tab 分隔），提取 6 位 A 股代码。"""
+        import re
+
+        codes = set()
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    m = re.match(r"(SH|SZ)(\d{6})", line.strip())
+                    if m:
+                        codes.add(m.group(2))
+        except FileNotFoundError:
+            logger.warning(f"自选股清单不存在：{path}，将使用全市场")
+        return codes
 
     def _has_data_gap(self, df: pd.DataFrame) -> bool:
         """检测尾部 K 线是否断层（如增量拉取失败导致中间日期缺失）。
@@ -219,7 +235,10 @@ class ZGeStrategy(BaseStrategy):
         Returns:
             满足条件的股票代码列表（按质量分降序）。
         """
-        symbols = self.engine.get_local_symbols()
+        # 候选池限定为自选股 ∩ 本地库（自选清单缺失时退化为全市场）
+        watchlist = self._load_watchlist()
+        symbols = [s for s in self.engine.get_local_symbols() if not watchlist or s in watchlist]
+        logger.info(f"候选池：自选股 {len(symbols)} 只" + ("" if watchlist else "（清单缺失，使用全市场）"))
         candidates: dict[str, pd.DataFrame] = {}
 
         for symbol in symbols:

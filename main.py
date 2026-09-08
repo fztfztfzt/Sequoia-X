@@ -28,6 +28,7 @@ from sequoia_x.strategy.uptrend_limit_down import UptrendLimitDownStrategy
 from sequoia_x.strategy.rps_breakout import RpsBreakoutStrategy
 from sequoia_x.strategy.private_placement import PrivatePlacementStrategy
 from sequoia_x.strategy.zge import ZGeStrategy
+from sequoia_x.strategy.zge_v7 import ZGeV7Strategy
 
 
 def _is_trading_session(now: datetime | None = None) -> bool:
@@ -84,7 +85,7 @@ def main() -> None:
             logger.info(f"快照同步完成，写入 {count} 只股票")
 
         # 4. 策略列表（新增策略在此追加即可）
-        # ── 旧策略已临时停用（取消注释即可恢复）──
+        # ── 旧策略已停用（取消注释即可恢复）──
         # strategies: list[BaseStrategy] = [
         #     MaVolumeStrategy(engine=engine, settings=settings),
         #     TurtleTradeStrategy(engine=engine, settings=settings),
@@ -93,9 +94,11 @@ def main() -> None:
         #     UptrendLimitDownStrategy(engine=engine, settings=settings),
         #     RpsBreakoutStrategy(engine=engine, settings=settings),
         #     PrivatePlacementStrategy(engine=engine, settings=settings),
+        #     ZGeStrategy(engine=engine, settings=settings),
         # ]
+        # ZGe V7 最终版（2026-09-07 定型，与回测引擎一致）
         strategies: list[BaseStrategy] = [
-            ZGeStrategy(engine=engine, settings=settings),
+            ZGeV7Strategy(engine=engine, settings=settings),
         ]
 
         notifier = FeishuNotifier(settings)

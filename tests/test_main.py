@@ -14,10 +14,14 @@ import main as main_module
 
 
 def _patch_all_strategies(stack: ExitStack) -> None:
-    """将 main 模块中全部策略类 patch 掉，避免真实执行。"""
+    """将 main 模块中全部策略类 patch 掉，避免真实执行。
+
+    注意：main.py 当前只启用 ZGeV7Strategy（旧策略已注释停用），但 patch 全部
+    历史策略类以兼容恢复启用的场景；新增策略类时必须同步加进来。
+    """
     for name in ["MaVolumeStrategy", "TurtleTradeStrategy", "HighTightFlagStrategy",
                  "LimitUpShakeoutStrategy", "UptrendLimitDownStrategy", "RpsBreakoutStrategy",
-                 "PrivatePlacementStrategy", "ZGeStrategy"]:
+                 "PrivatePlacementStrategy", "ZGeStrategy", "ZGeV7Strategy"]:
         stack.enter_context(patch.object(main_module, name))
 
 
