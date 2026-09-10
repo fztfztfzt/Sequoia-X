@@ -184,6 +184,12 @@ class Backtester:
         self.record_label = "ZGe实验"  # 回测台账中的名称（run() 自动记录）
         self.record_notes = ""  # 回测台账备注
         self._pending_orders: list[dict] = []  # exec_price="open_next" 时 T 日挂单，T+1 开盘执行
+        self.market_cap: dict[str, float] = {}
+        try:
+            with open("data/market_cap.json", encoding="utf-8") as f:
+                self.market_cap = json.load(f)
+        except FileNotFoundError:
+            pass  # 缺市值文件时同分候选按原顺序
 
     def _hs300_ret20(self, d: str) -> float | None:
         """沪深300 近 20 交易日涨幅（懒加载日线，含回测区间前 45 天，带重试+磁盘缓存）。"""
@@ -271,7 +277,7 @@ class Backtester:
                 continue  # 当日量 ≥ 5日均量（活跃/放量）
             score = max(10.0, min(100.0, ret20 * 200))  # 20日涨10%→20分，涨50%→100分
             out.append({"symbol": sym, "price": row["close"], "score": score})
-        out.sort(key=lambda x: -x["score"])
+        out.sort(key=lambda x: (-x["score"], self.market_cap.get(x["symbol"], 0)))
         return out[: self.max_positions]
 
     def _sector_strength(self, industry: str, d: str) -> float | None:
@@ -559,8 +565,8 @@ class Backtester:
                 {"symbol": sym, "score": total, "price": last["close"],
                  "sector": self.industries.get(sym, "")}
             )
-        # 板块去重：按分数降序，同板块最多 3 只
-        cands.sort(key=lambda c: c["score"], reverse=True)
+        # 板块去重：按分数降序、同分按市值升序（低市值优先），同板块最多 3 只
+        cands.sort(key=lambda c: (-c["score"], self.market_cap.get(c["symbol"], 0)))
         sector_cnt: dict[str, int] = {}
         dedup = []
         for c in cands:
@@ -649,7 +655,7 @@ class Backtester:
                     equity_now += pos0["shares"] * pos0["buy_price"] / self._real_factor(sym0)
             budget = min(getattr(self, "_cash_ref", self.init_cash), equity_now * self.max_daily_buy_ratio)
             alloc = budget * score / total_score
-            if self.min_buy_ratio > 0 and alloc < equity_now * self.min_buy_ratio:
+            if self.min_buy_ratio > 0 and alloc + 1e-9 * equity_now < equity_now * self.min_buy_ratio:
                 return 0.0  # 低于最小仓位，放弃
             shares = int(alloc / real_price / 100) * 100
             if shares < 100:
@@ -1091,7 +1097,7 @@ class Backtester:
                         factor = self._real_factor(c["symbol"])
                         real_price = price / factor
                         alloc = buy_budget * c["score"] / total_score
-                        if min_buy_r > 0 and alloc < equity_now * min_buy_r:
+                        if min_buy_r > 0 and alloc + 1e-9 * equity_now < equity_now * min_buy_r:
                             continue  # 单笔金额低于最小仓位，不买（防碎仓）
                         shares = int(alloc / real_price / 100) * 100
                         if shares < 100:

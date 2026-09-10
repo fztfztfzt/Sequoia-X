@@ -14,6 +14,32 @@ from sequoia_x.backtest.records import snapshot_config
 DATE = sys.argv[1] if len(sys.argv) > 1 else None  # 缺省用库内最新交易日
 
 
+def _b1_skip(ind, idx) -> bool:
+    """前高后首个 B1 跳过：J 从 ≥50 回落后，首个 B1（J<20+连续3日缩量）跳过，后续 B1 可买。
+
+    与生产 zge_v7._should_skip_b1 逻辑一致，从 K 线历史正向回放状态机。
+    """
+    was_high = False
+    below_started = False
+    first_b1_done = False
+    vs = ind["volume"]
+    for i in range(idx + 1):
+        j = ind.iloc[i]["j"]
+        if j >= 50:
+            was_high = True
+        elif was_high:
+            below_started = True
+            first_b1_done = False
+            was_high = False
+        if below_started and j < 20 and i >= 3:
+            if all(vs.iloc[i - k] < vs.iloc[i - k - 1] for k in range(3)):
+                if not first_b1_done:
+                    if i == idx:
+                        return True
+                    first_b1_done = True
+    return False
+
+
 def main() -> None:
     # 定档 V7 配置（含 36f 评分、1.2 放量排除、无强市保护）；start 取近 1 年保证指标窗口充足
     bt = make_final_v7("2025-09-01", "2026-12-31")
@@ -31,6 +57,11 @@ def main() -> None:
     else:
         cands = bt.select_on(apply_date)
         tag = "超卖信号"
+        # 前高后首个 B1 跳过（与回测/生产一致）
+        if bt.skip_first_b1_after_high:
+            cands = [c for c in cands
+                     if not _b1_skip(bt.ind_map[c["symbol"]],
+                                     bt._date_idx(bt.ind_map[c["symbol"]], apply_date))]
 
     cands.sort(key=lambda x: -x["score"])
     print(f"候选 {len(cands)} 只（{tag}，配置快照 score_base_mode={snapshot_config(bt)['score_base_mode']}）\n")

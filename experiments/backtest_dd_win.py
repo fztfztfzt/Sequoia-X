@@ -3,6 +3,12 @@
 最终配置下仅切换 buy_filter_dd_win，结果追加写 data/dd_win_20260908.txt。
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
 import socket
 socket.setdefaulttimeout(20.0)
 

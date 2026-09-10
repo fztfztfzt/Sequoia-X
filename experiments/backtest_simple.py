@@ -10,6 +10,12 @@
 运行：python backtest_simple.py（区间在下方 Backtester 与 load_trade_dates 同步修改）
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
 from collections import Counter
 
 from sequoia_x.core.config import get_settings

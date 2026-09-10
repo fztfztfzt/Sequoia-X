@@ -17,6 +17,8 @@ ENV/
 .kiro
 
 # 数据库文件与运行时产物（db/日志/备份）
+# 主库 sequoia_v2.db 体积大（440MB+），且远端为 GitHub 公共 fork 不支持 LFS，保持 git 排除；
+# 备份走本地/网盘（见 README 数据恢复一节）
 /data/
 
 # 环境变量
@@ -36,3 +38,6 @@ build/
 
 # Hypothesis 测试缓存
 .hypothesis/
+
+# 一次性/探针脚本归档（留档不进 git）
+/archive/

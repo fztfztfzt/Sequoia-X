@@ -108,7 +108,9 @@ def main() -> None:
     print(f"沪深300 近20日涨幅（含今日盘中）: {r20_adj*100 if r20_adj else 0:+.1f}% → "
           f"{'强市·强势方向' if strong else '弱市·超卖信号'}\n")
 
-    rows = []
+    # 第一遍：计算指标和 20 日涨幅
+    ind_cache: dict[str, tuple] = {}  # sym → (ind, idx, est_volume)
+    rets: dict[str, float] = {}
     for sym in symbols:
         q = quotes.get(sym)
         if not q or q["price"] <= 0 or q["volume"] <= 0:
@@ -124,7 +126,6 @@ def main() -> None:
             factor = float(df["close"].iloc[-1]) / q["prev_close"]
         except (ZeroDivisionError, KeyError):
             continue
-        # 拼接今日准K线（换算到后复权口径，与历史数据一致）
         est_volume = q["volume"] / ratio  # 预估全天量
         today_row = {
             "date": now.strftime("%Y-%m-%d"),
@@ -137,32 +138,79 @@ def main() -> None:
         df2 = pd.concat([df, pd.DataFrame([today_row])], ignore_index=True)
         ind = s._indicators(df2)
         idx = len(ind) - 1
+        ind_cache[sym] = (ind, idx, est_volume)
+        if idx >= 20:
+            rets[sym] = ind.iloc[idx]["close"] / ind.iloc[idx - 20]["close"] - 1
+
+    # 行业强度中位数（与生产/回测一致：先行业均值，再行业间中位数）
+    sector_median: float | None = None
+    if strong and s._industry_map:
+        industry_rets: dict[str, list[float]] = {}
+        for sym, r in rets.items():
+            ind_name = s._industry_map.get(sym)
+            if ind_name:
+                industry_rets.setdefault(ind_name, []).append(r)
+        industry_avgs = [sum(v) / len(v) for v in industry_rets.values()]
+        if industry_avgs:
+            sector_median = sorted(industry_avgs)[len(industry_avgs) // 2]
+
+    # 第二遍：按强/弱市分支评估
+    rows = []
+    for sym, (ind, idx, est_volume) in ind_cache.items():
         last = ind.iloc[-1]
         vs = ind["volume"]
         vma = ind["vol_ma20"].iloc[idx]
-        # 条件逐项评估
-        j_ok = last["j"] < s._J_THRESHOLD
-        consec = all(vs.iloc[idx - k] < vs.iloc[idx - k - 1] for k in range(s._CONSEC_DAYS))
-        vol_ok = vs.iloc[idx] < vma * s._VOL_MA_RATIO
-        spike_ok = not (idx >= 5 and vs.iloc[idx - 5:idx].max() > vma * s._VOL_SPIKE)
-        hi60 = ind.iloc[idx - 59:idx + 1]["high"].max()
-        dd = (1 - last["close"] / hi60) * 100
-        deep_ok = dd >= s._DEEP_DD * 100
-        low3 = ind["close"].iloc[max(0, idx - 59):idx + 1].min()
-        low6 = ind["close"].iloc[max(0, idx - 119):idx + 1].min()
-        pct3 = (last["close"] / low3 - 1) * 100 if low3 > 0 else 100
-        base = low3 if pct3 <= s._SCORE_FRESH_PCT else min(low3, low6)
-        pct = (last["close"] / base - 1) * 100 if base > 0 else 100
-        score = max(0, 100 - pct * 2)
-        n_fail = sum([not j_ok, not consec, not vol_ok, not spike_ok, not deep_ok])
-        rows.append({
-            "sym": sym, "j": last["j"], "dd": dd, "vol_ratio": vs.iloc[idx] / (vs.iloc[idx - 1] or 1),
-            "est_ratio": est_volume / vs.iloc[idx - 1] if vs.iloc[idx - 1] else 0,
-            "score": score, "n_fail": n_fail,
-            "fails": [name for name, ok in [
-                ("J", j_ok), ("缩量", consec), ("<均量", vol_ok), ("无放量", spike_ok), ("深跌", deep_ok)
-            ] if not ok],
-        })
+
+        if strong:
+            # ── 强势方向分支（与生产 zge_v7 一致） ──
+            ret20_ok = rets.get(sym, -1) > 0
+            vol5 = vs.iloc[idx - 4:idx + 1].mean()
+            vol_ok = vs.iloc[idx] >= vol5
+            not_big_yin = last["close"] / last["open"] - 1 >= -0.02
+            industry = s._industry_map.get(sym, "")
+            sector_ok = True
+            if industry and sector_median is not None:
+                vals = [r for s2, r in rets.items() if s._industry_map.get(s2) == industry]
+                st = sum(vals) / len(vals) if vals else None
+                sector_ok = st is None or st >= sector_median
+            score = max(10.0, min(100.0, rets.get(sym, 0) * 200))
+            dd = (1 - last["close"] / ind.iloc[idx - 59:idx + 1]["high"].max()) * 100 if idx >= 60 else 0
+            n_fail = sum([not ret20_ok, not vol_ok, not not_big_yin, not sector_ok])
+            rows.append({
+                "sym": sym, "j": last["j"], "dd": dd,
+                "vol_ratio": vs.iloc[idx] / (vs.iloc[idx - 1] or 1),
+                "est_ratio": est_volume / vs.iloc[idx - 1] if vs.iloc[idx - 1] else 0,
+                "score": score, "n_fail": n_fail,
+                "fails": [name for name, ok in [
+                    ("20日涨", ret20_ok), ("量≥5均", vol_ok), ("非大阴", not_big_yin), ("板块强", sector_ok)
+                ] if not ok],
+            })
+        else:
+            # ── 超卖信号分支（与生产 zge_v7 一致，含 B1 跳过） ──
+            j_ok = last["j"] < s._J_THRESHOLD
+            consec = s._shrink_ok(vs, idx)
+            vol_ok = vs.iloc[idx] < vma * s._VOL_MA_RATIO
+            spike_ok = not (idx >= 5 and vs.iloc[idx - 5:idx].max() > vma * s._VOL_SPIKE)
+            hi60 = ind.iloc[idx - 59:idx + 1]["high"].max()
+            dd = (1 - last["close"] / hi60) * 100
+            deep_ok = dd >= s._DEEP_DD * 100
+            b1_skip = s._should_skip_b1(ind, idx)
+            low3 = ind["close"].iloc[max(0, idx - 59):idx + 1].min()
+            low6 = ind["close"].iloc[max(0, idx - 119):idx + 1].min()
+            pct3 = (last["close"] / low3 - 1) * 100 if low3 > 0 else 100
+            base = low3 if pct3 <= s._SCORE_FRESH_PCT else min(low3, low6)
+            pct = (last["close"] / base - 1) * 100 if base > 0 else 100
+            score = max(0, 100 - pct * 2)
+            n_fail = sum([not j_ok, not consec, not vol_ok, not spike_ok, not deep_ok, b1_skip])
+            rows.append({
+                "sym": sym, "j": last["j"], "dd": dd,
+                "vol_ratio": vs.iloc[idx] / (vs.iloc[idx - 1] or 1),
+                "est_ratio": est_volume / vs.iloc[idx - 1] if vs.iloc[idx - 1] else 0,
+                "score": score, "n_fail": n_fail,
+                "fails": [name for name, ok in [
+                    ("J", j_ok), ("缩量", consec), ("<均量", vol_ok), ("无放量", spike_ok), ("深跌", deep_ok), ("非首B1", not b1_skip)
+                ] if not ok],
+            })
 
     # 全部通过 = 今日收盘大概率触发
     hits = [r for r in rows if r["n_fail"] == 0 and r["score"] > 0]

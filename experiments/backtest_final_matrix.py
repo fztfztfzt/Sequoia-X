@@ -5,6 +5,12 @@
 结果追加写 data/final_matrix_20260907.txt。
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
 import socket
 socket.setdefaulttimeout(20.0)
 

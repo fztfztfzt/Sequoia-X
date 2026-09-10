@@ -4,6 +4,12 @@
 结果追加写 data/national_day_20260908.txt；每次运行自动记录台账。
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
 import socket
 socket.setdefaulttimeout(20.0)
 
