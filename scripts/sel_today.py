@@ -1,11 +1,14 @@
 """最新交易日选股（定档 V7 配置，与 sequoia_x/backtest/presets.apply_final_v7 一致）。
 
-用法：python sel_today.py [YYYY-MM-DD]（缺省 = 数据库最新交易日）
+用法：python scripts/sel_today.py [YYYY-MM-DD]（缺省 = 数据库最新交易日）
 选股链：J<20 + 连续3日缩量(递减且<20日均量) + 深跌过滤(距60日高≥25%)
       + 放量排除(近5日>1.2均量无论涨跌) + 强市日买强势方向 + 36f 评分 + 前高首B1跳过
 """
 
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sequoia_x.backtest.datasource import load_trade_dates
 from sequoia_x.backtest.presets import make_final_v7

@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -211,7 +215,10 @@ def make_bt(values: dict):
 
 
 def start_backtest(values: dict) -> bool:
-    """启动回测任务；已有任务在跑则拒绝。返回是否接受。"""
+    """启动回测任务；已有任务（回测/工具）在跑则拒绝。返回是否接受。"""
+    with _TOOL_LOCK:
+        if _TOOL_STATE["proc"] and _TOOL_STATE["proc"].poll() is None:
+            return False
     with _LOCK:
         if _STATE["running"]:
             return False
@@ -256,6 +263,9 @@ def latest_trade_date() -> str:
 
 def start_backtest4(values: dict, windows: list[dict], end: str = "") -> bool:
     """4 窗口对比：复用同一 Backtester（指标只预计算一次），每窗口重置状态机。"""
+    with _TOOL_LOCK:
+        if _TOOL_STATE["proc"] and _TOOL_STATE["proc"].poll() is None:
+            return False
     with _LOCK:
         if _STATE["running"]:
             return False
@@ -309,6 +319,159 @@ def start_backtest4(values: dict, windows: list[dict], end: str = "") -> bool:
 
     threading.Thread(target=_worker, daemon=True, name="backtest-4win-job").start()
     return True
+
+
+# ---------------------------------------------------------------------------
+# 工具箱：脚本功能直接集成到页面（参数化表单 + 实时输出）
+# tab: daily=选股与扫描 / data=数据维护；params 定义页面可编辑参数：
+#   bool→布尔开关(flag 附加)；date/text→留空跳过，有 flag 则 [flag, 值]，否则位置参数
+# ---------------------------------------------------------------------------
+PY_EXE = ROOT / ".venv" / "Scripts" / "python.exe"
+
+TOOLS: list[dict] = [
+    {"id": "sync", "name": "日常选股 + 推送", "bat": "sync.bat", "tab": "daily",
+     "base": ["main.py"],
+     "params": [
+         {"key": "full_sync", "type": "bool", "flag": "--full-sync", "default": True,
+          "label": "同步全市场", "hint": "默认勾选（全市场约 55 分钟，盘中会被跳过）；取消勾选只同步自选池（约2分钟）"},
+         {"key": "no_sync", "type": "bool", "flag": "--no-sync", "default": False,
+          "label": "跳过同步直接选股", "hint": "用本地库现有数据跑策略并推送"},
+     ],
+     "desc": "同步行情（默认全市场）→ ZGe V7 选股 → KIM/飞书推送",
+     "long": "日常模式（= sync.bat = python main.py）。先增量同步当日行情，然后运行 ZGeV7 策略选出"
+             "候选票并推送。会写数据库并发推送消息，每个交易日收盘后跑一次即可。"},
+    {"id": "sel", "name": "选股确认", "bat": "sel.bat", "tab": "daily",
+     "base": ["scripts/sel_today.py"],
+     "params": [
+         {"key": "date", "type": "date", "default": "", "label": "选股日期",
+          "hint": "留空 = 库内最新交易日"},
+     ],
+     "desc": "按定档 V7 配置复现指定交易日选股结果",
+     "long": "选股确认（= sel.bat = python scripts/sel_today.py [日期]）。用本地库数据按定档 V7 配置"
+             "复现选股（J<20 + 三连缩量 + 深跌过滤 + 36f 评分），只读不推送。"},
+    {"id": "scan", "name": "盘中预扫描", "bat": "scan.bat", "tab": "daily",
+     "base": ["scripts/intraday_scan.py"], "params": [],
+     "desc": "实时行情折算重算指标，判定 14:50 前能否尾盘买入",
+     "long": "盘中预扫描（= scan.bat = python scripts/intraday_scan.py）。拉自选池腾讯实时快照，"
+             "按已交易时长折算量能重算指标，输出「预计今日触发 / 观察票」。建议 14:47 后运行，"
+             "非交易时段会提示退出。"},
+    {"id": "sync_to", "name": "补齐指定交易日", "bat": "—", "tab": "data",
+     "base": ["scripts/sync_to_date.py"],
+     "params": [
+         {"key": "date", "type": "date", "default": "", "label": "终点日期（含）", "required": True,
+          "hint": "必须为已完结的历史交易日；盘中漏拉昨日数据时用"},
+     ],
+     "desc": "全市场增量补到指定交易日（绕过盘中保护，仅限已完结日）",
+     "long": "补历史日（= python scripts/sync_to_date.py 日期）。把全市场增量终点钉在指定已完结交易日，"
+             "直接调引擎拉数据，不跑策略不推送。约 55 分钟，适合盘中发现昨日数据缺失时补齐。"},
+    {"id": "backfill", "name": "全量回填历史 K 线", "bat": "backfill.bat", "tab": "data",
+     "base": ["main.py", "--backfill"], "params": [],
+     "desc": "全市场历史日线一次性灌入，约 12 分钟（新机 / 缺历史数据时用）",
+     "long": "全量回填（= backfill.bat = python main.py --backfill）。拉取全市场历史日线写入数据库，"
+             "约 12 分钟。仅基础 K 线；换新 PC 或本地数据缺失时用，日常不要跑。"},
+    {"id": "industry", "name": "刷新行业映射", "bat": "—", "tab": "data",
+     "base": ["scripts/refresh_industry_map.py"],
+     "params": [
+         {"key": "watchlist_only", "type": "bool", "flag": "--watchlist-only", "default": False,
+          "label": "仅自选池", "hint": "只刷新自选池股票的行业映射，速度快很多"},
+     ],
+     "desc": "重建 data/industry_map.json（板块强度过滤依赖）",
+     "long": "刷新行业映射（= python scripts/refresh_industry_map.py [--watchlist-only]）。"
+             "从腾讯接口拉股票所属行业写入 data/industry_map.json，策略板块强度过滤依赖此缓存。"},
+    {"id": "marketcap", "name": "刷新市值缓存", "bat": "—", "tab": "data",
+     "base": ["scripts/refresh_market_cap.py"], "params": [],
+     "desc": "重建 data/market_cap.json（小市值过滤依赖）",
+     "long": "刷新市值缓存（= python scripts/refresh_market_cap.py）。拉全市场总市值写入 "
+             "data/market_cap.json，策略市值过滤依赖此缓存。"},
+    {"id": "test", "name": "单元测试", "bat": "test.bat", "tab": "data",
+     "base": ["-m", "pytest", "-q"],
+     "params": [
+         {"key": "k", "type": "text", "flag": "-k", "default": "", "label": "用例过滤表达式",
+          "hint": "留空 = 跑全部；如 test_config"},
+     ],
+     "desc": "pytest 全量测试，约 2 分钟（改代码后验证）",
+     "long": "单元测试（= test.bat = python -m pytest -q [-k 表达式]）。跑 tests/ 用例"
+             "（含 hypothesis 属性测试），全量约 2 分钟。"},
+]
+
+_TOOL_STATE: dict = {"proc": None, "id": None, "lines": deque(maxlen=800), "done": True, "code": None}
+_TOOL_LOCK = threading.Lock()
+
+
+def _tool_py() -> str:
+    return str(PY_EXE) if PY_EXE.exists() else sys.executable
+
+
+def build_argv(tool: dict, values: dict) -> list[str]:
+    """按参数 schema 构造命令行：bool 开关附加 flag，date/text 留空跳过。"""
+    argv = list(tool["base"])
+    for p in tool.get("params", []):
+        v = values.get(p.get("key"))
+        if p["type"] == "bool":
+            if v:
+                argv.append(p["flag"])
+            continue
+        s = str(v or "").strip()
+        if not s:
+            continue
+        if p.get("flag"):
+            argv += [p["flag"], s]
+        else:
+            argv.append(s)
+    return argv
+
+
+def start_tool(tid: str, values: dict | None = None) -> bool:
+    """启动工具子进程；已有工具或回测在跑则拒绝。"""
+    tool = next((t for t in TOOLS if t["id"] == tid), None)
+    if tool is None:
+        return False
+    with _LOCK:
+        if _STATE["running"]:
+            return False
+    with _TOOL_LOCK:
+        if _TOOL_STATE["proc"] and _TOOL_STATE["proc"].poll() is None:
+            return False
+        _TOOL_STATE.update(proc=None, id=tid, lines=deque(maxlen=800), done=False, code=None)
+        _TOOL_STATE["proc"] = subprocess.Popen(  # noqa: S603  白名单 TOOLS + schema 参数
+            [_tool_py(), *build_argv(tool, values or {})],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+
+    def _reader():
+        proc = _TOOL_STATE["proc"]
+        assert proc and proc.stdout
+        for line in proc.stdout:
+            with _TOOL_LOCK:
+                _TOOL_STATE["lines"].append(line.rstrip("\n"))
+        with _TOOL_LOCK:
+            _TOOL_STATE["code"] = proc.wait()
+            _TOOL_STATE["done"] = True
+
+    threading.Thread(target=_reader, daemon=True, name=f"tool-{tid}").start()
+    return True
+
+
+def stop_tool() -> bool:
+    with _TOOL_LOCK:
+        proc = _TOOL_STATE["proc"]
+        if proc and proc.poll() is None:
+            proc.kill()
+            return True
+    return False
+
+
+def tool_status() -> dict:
+    with _TOOL_LOCK:
+        return {
+            "id": _TOOL_STATE["id"],
+            "running": bool(_TOOL_STATE["proc"] and _TOOL_STATE["proc"].poll() is None),
+            "done": _TOOL_STATE["done"],
+            "code": _TOOL_STATE["code"],
+            "lines": list(_TOOL_STATE["lines"])[-400:],
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +530,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_STATE["result"] or None)
         elif path == "/api/latest_date":
             self._json({"date": latest_trade_date()})
+        elif path == "/api/tools":
+            self._json([{k: t[k] for k in ("id", "name", "bat", "tab", "desc", "long", "params")}
+                        for t in TOOLS])
+        elif path == "/api/tools/status":
+            self._json(tool_status())
         elif path == "/api/configs":
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             names = sorted(p.stem for p in CONFIG_DIR.glob("*.json"))
@@ -397,6 +565,11 @@ class Handler(BaseHTTPRequestHandler):
                 end=str(body.get("end") or "").strip(),
             )
             self._json({"accepted": ok})
+        elif path == "/api/tools/run":
+            ok = start_tool(str(body.get("id") or ""), body.get("values") or {})
+            self._json({"accepted": ok})
+        elif path == "/api/tools/stop":
+            self._json({"stopped": stop_tool()})
         elif path == "/api/config":
             name = str(body.get("name") or "").strip().replace(".json", "")
             if not name:

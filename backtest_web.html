@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sequoia-X · ZGe 回测配置</title>
+<title>Sequoia-X · 控制台</title>
 <style>
 :root {
   --bg: #f5f6f8; --card: #ffffff; --line: #e3e6ea; --text: #1f2329;
@@ -75,32 +75,68 @@ td.pos { color: var(--good); } td.neg { color: var(--bad); }
 #winRows .field .lab small { white-space: nowrap; }
 #btnRun4 { width: 100%; padding: 8px; }
 .detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+/* ---- 工具箱 ---- */
+#toolOut { background: #0f172a; color: #e2e8f0; font: 12px/1.55 Consolas, "Courier New", monospace;
+  padding: 10px 12px; border-radius: 8px; max-height: 460px; overflow: auto;
+  white-space: pre-wrap; word-break: break-all; margin: 0; }
+#toolResultDaily.show, #toolResultData.show { display: grid; gap: 14px; align-content: start; }
+#toolOut .ln-err { color: #f87171; }
+#toolHead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+#toolHead h2 { margin: 0; }
+/* ---- Tab 页 ---- */
+.tabs { display: flex; gap: 4px; }
+.tabs .tab { border: none; background: transparent; padding: 6px 14px; border-radius: 6px;
+  color: var(--muted); font-weight: 500; }
+.tabs .tab:hover { color: var(--accent); }
+.tabs .tab.active { background: var(--chip); color: var(--accent); font-weight: 600; }
+.tabpage { display: none; }
+.tabpage.show { display: grid; grid-template-columns: 380px 1fr; gap: 14px; align-items: start; }
+@media (max-width: 900px) { .tabpage.show { grid-template-columns: 1fr; } }
+.toolpanel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.toolpanel details.grp { border: none; margin: 0; }
+.toolpanel details.grp summary { background: transparent; padding: 6px 4px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>ZGe 回测配置 <span class="muted">Sequoia-X</span></h1>
-  <div class="toolbar">
-    <span class="muted">区间</span>
-    <button data-start="2026-07-06" data-end="2026-09-04" class="quick">7-9月</button>
-    <button data-start="2026-03-02" data-end="2026-09-04" class="quick">3-9月</button>
-    <button data-start="2025-09-01" data-end="2026-09-04" class="quick">1年</button>
-    <button data-start="2024-09-02" data-end="2026-09-04" class="quick">2年</button>
-    <span style="width:10px"></span>
-    <button id="btnBest" class="primary">☆ 当前最佳策略</button>
-    <button id="btnReset">还原定档</button>
-    <input id="cfgName" type="text" placeholder="配置名" style="width:110px;border:1px solid var(--line);border-radius:5px;padding:4px 8px">
-    <button id="btnSave">保存配置</button>
-    <select id="cfgList" style="border:1px solid var(--line);border-radius:5px;padding:4px 8px"><option value="">加载配置…</option></select>
-    <span style="flex:1"></span>
-    <button id="btnRun" class="primary">▶ 运行回测</button>
-  </div>
+  <h1>Sequoia-X 控制台</h1>
+  <nav class="tabs">
+    <button class="tab active" data-tab="tab-bt">回测</button>
+    <button class="tab" data-tab="tab-daily">选股与扫描</button>
+    <button class="tab" data-tab="tab-data">数据维护</button>
+  </nav>
+  <span style="flex:1"></span>
   <div id="status"></div>
 </header>
 
 <main>
-  <div id="panel"></div>
-  <div id="result"></div>
+  <section id="tab-bt" class="tabpage show">
+    <div class="toolbar" style="grid-column:1/-1;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px">
+      <span class="muted">区间</span>
+      <button data-start="2026-07-06" data-end="2026-09-04" class="quick">7-9月</button>
+      <button data-start="2026-03-02" data-end="2026-09-04" class="quick">3-9月</button>
+      <button data-start="2025-09-01" data-end="2026-09-04" class="quick">1年</button>
+      <button data-start="2024-09-02" data-end="2026-09-04" class="quick">2年</button>
+      <span style="width:10px"></span>
+      <button id="btnBest" class="primary">☆ 当前最佳策略</button>
+      <button id="btnReset">还原定档</button>
+      <input id="cfgName" type="text" placeholder="配置名" style="width:110px;border:1px solid var(--line);border-radius:5px;padding:4px 8px">
+      <button id="btnSave">保存配置</button>
+      <select id="cfgList" style="border:1px solid var(--line);border-radius:5px;padding:4px 8px"><option value="">加载配置…</option></select>
+      <span style="flex:1"></span>
+      <button id="btnRun" class="primary">▶ 运行回测</button>
+    </div>
+    <div id="panel"></div>
+    <div id="result"></div>
+  </section>
+  <section id="tab-daily" class="tabpage">
+    <div class="toolpanel" id="toolPanelDaily"></div>
+    <div id="toolResultDaily"></div>
+  </section>
+  <section id="tab-data" class="tabpage">
+    <div class="toolpanel" id="toolPanelData"></div>
+    <div id="toolResultData"></div>
+  </section>
 </main>
 
 <script>
@@ -125,6 +161,7 @@ async function loadSchema() {
   }
   await loadConfigList();
   build4winPanel(panel);
+  buildToolTabs();
   // 默认配置 = 当前最佳策略（生产 zge_v7 定档）
   try {
     const late = await (await fetch('/api/latest_date')).json();
@@ -268,6 +305,126 @@ function build4winPanel(panel) {
     $('#btnRun').disabled = true; btn.disabled = true;
     pollTimer = setInterval(poll, 2000);
   });
+}
+
+/* ---------- 工具箱（Tab 页 · 参数化集成） ---------- */
+let toolTimer = null, toolOutBox = null;
+const TOOL_TABS = { daily: 'toolPanelDaily', data: 'toolPanelData' };
+const TOOL_RESULTS = { daily: 'toolResultDaily', data: 'toolResultData' };
+document.querySelectorAll('.tabs .tab').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.tabs .tab').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('.tabpage').forEach(p => p.classList.toggle('show', p.id === b.dataset.tab));
+  window.dispatchEvent(new Event('resize'));
+}));
+function toolField(t, p) {
+  const row = el('div', 'field');
+  const lab = el('div', 'lab', p.label);
+  if (p.hint) lab.appendChild(el('small', null, p.hint));
+  row.appendChild(lab);
+  const wrap = el('div');
+  let c;
+  if (p.type === 'bool') {
+    c = el('input'); c.type = 'checkbox'; c.checked = !!p.default;
+  } else if (p.type === 'date') {
+    c = el('input'); c.type = 'date';
+  } else {
+    c = el('input'); c.type = 'text'; c.placeholder = p.hint || '';
+  }
+  c.dataset.tkey = t.id + ':' + p.key;
+  wrap.appendChild(c); row.appendChild(wrap);
+  return row;
+}
+function toolValues(t) {
+  const v = {};
+  for (const p of t.params || []) {
+    const c = document.querySelector(`[data-tkey="${t.id}:${p.key}"]`);
+    if (!c) continue;
+    v[p.key] = p.type === 'bool' ? c.checked : c.value;
+  }
+  return v;
+}
+async function buildToolTabs() {
+  const tools = await (await fetch('/api/tools')).json();
+  for (const t of tools) {
+    const panel = document.getElementById(TOOL_TABS[t.tab] || TOOL_TABS.data);
+    const det = el('details', 'grp');
+    const sum = el('summary', null, t.name);
+    sum.appendChild(el('span', 'cnt', t.bat && t.bat !== '—' ? t.bat : ''));
+    det.appendChild(sum);
+    det.title = t.long;
+    const head = el('div', 'ds'); head.style.cssText = 'padding:4px 12px 0';
+    head.textContent = t.desc;
+    det.appendChild(head);
+    for (const p of t.params || []) det.appendChild(toolField(t, p));
+    const btnWrap = el('div'); btnWrap.style.cssText = 'padding:8px 12px 10px';
+    const btn = el('button', 'primary'); btn.textContent = '▶ 运行';
+    btn.dataset.tool = t.id; btn.style.width = '100%';
+    btn.addEventListener('click', () => runTool(t));
+    btnWrap.appendChild(btn); det.appendChild(btnWrap);
+    panel.appendChild(det);
+  }
+  const note = el('div', 'ds'); note.style.cssText = 'padding:4px 12px 10px';
+  note.textContent = '说明：脚本与根目录 bat 等价；同一时间只能跑一个任务（与回测互斥）。'
+    + 'setup.bat 仅用于新机装机，需命令行运行。';
+  document.getElementById(TOOL_TABS.data).appendChild(note);
+}
+async function runTool(t) {
+  const values = toolValues(t);
+  const missing = (t.params || []).find(p => p.required && !String(values[p.key] || '').trim());
+  if (missing) return setStatus(`请先填写「${missing.label}」`, 'error');
+  const r = await (await fetch('/api/tools/run', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ id: t.id, values }),
+  })).json();
+  if (!r.accepted) return setStatus('已有任务（回测/脚本）在运行，请等待完成', 'error');
+  document.querySelectorAll('[data-tool]').forEach(b => b.disabled = true);
+  $('#btnRun').disabled = true; $('#btnRun4').disabled = true;
+  showToolCard(t);
+  setStatus(`⏳ 正在运行：${t.name}…`, 'running');
+  clearInterval(toolTimer);
+  toolTimer = setInterval(pollTool, 1000);
+}
+function showToolCard(t) {
+  const box = document.getElementById(TOOL_RESULTS[t.tab] || TOOL_RESULTS.data);
+  box.classList.add('show');
+  while (box.firstChild) box.removeChild(box.firstChild);
+  toolOutBox = box;
+  const card = el('div', 'card');
+  const head = el('div'); head.id = 'toolHead';
+  head.appendChild(el('h2', null, `🧰 ${t.name}（${t.bat && t.bat !== '—' ? t.bat : t.id}）`));
+  const stop = el('button', 'danger', '■ 强制结束');
+  stop.id = 'btnToolStop';
+  stop.addEventListener('click', async () => {
+    await fetch('/api/tools/stop', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+  });
+  head.appendChild(stop);
+  card.appendChild(head);
+  card.appendChild(el('div', 'muted', t.long));
+  const pre = el('pre'); pre.id = 'toolOut';
+  pre.textContent = '启动中…';
+  card.appendChild(pre);
+  box.appendChild(card);
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+async function pollTool() {
+  const s = await (await fetch('/api/tools/status')).json();
+  const pre = $('#toolOut');
+  if (pre) {
+    while (pre.firstChild) pre.removeChild(pre.firstChild);
+    for (const line of s.lines) {
+      const span = el('span', /error|traceback|failed|失败/i.test(line) ? 'ln-err' : null, line + '\n');
+      pre.appendChild(span);
+    }
+    pre.scrollTop = pre.scrollHeight;
+  }
+  if (s.running) return;
+  clearInterval(toolTimer);
+  document.querySelectorAll('[data-tool]').forEach(b => b.disabled = false);
+  $('#btnRun').disabled = false; $('#btnRun4').disabled = false;
+  const stop = $('#btnToolStop'); if (stop) stop.disabled = true;
+  if (s.code === 0) setStatus('✅ 脚本执行完成');
+  else if (s.code === null) setStatus('■ 脚本已强制结束', 'error');
+  else setStatus(`❌ 脚本退出码 ${s.code}，详见输出`, 'error');
 }
 
 /* ---------- 回测执行 ---------- */

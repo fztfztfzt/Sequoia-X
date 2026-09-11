@@ -1,6 +1,6 @@
 """盘中预扫描：14:50 拉实时快照，拼接「今日准K线」重算信号，输出收盘大概率触发的票。
 
-用法：python intraday_scan.py [--date YYYY-MM-DD]
+用法：python scripts/intraday_scan.py [--date YYYY-MM-DD]
 口径（与回测 T 日收盘成交对齐）：
   - J 值/20日均量/60日高/3M低点：历史日线(截止昨日) + 今日准K线（现价、累计量×时间折算）
   - 缩量判定：今日预估全天量 = 14:50 累计量 / 已交易分钟占比
@@ -15,6 +15,9 @@ import socket
 import sys
 import urllib.request
 from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 socket.setdefaulttimeout(20.0)
@@ -75,6 +78,9 @@ def fetch_tencent_quotes(codes: list[str]) -> dict[str, dict]:
 def main() -> None:
     now = datetime.now()
     ratio = traded_minutes(now) / 240.0
+    if ratio <= 0:
+        print("[提示] 当前非交易时段（已交易 0%），无盘中行情可折算，退出。")
+        return
     if ratio < SCAN_RATIO_MIN:
         print(f"[提示] 当前已交易 {ratio*100:.0f}%，建议 14:47 后运行（结果偏差更小）。仍继续。\n")
 
