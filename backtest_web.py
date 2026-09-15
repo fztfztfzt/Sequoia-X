@@ -329,7 +329,7 @@ def start_backtest4(values: dict, windows: list[dict], end: str = "") -> bool:
 PY_EXE = ROOT / ".venv" / "Scripts" / "python.exe"
 
 TOOLS: list[dict] = [
-    {"id": "sync", "name": "日常选股 + 推送", "bat": "sync.bat", "tab": "daily",
+    {"id": "sync", "name": "日常选股 + 推送", "tab": "daily",
      "base": ["main.py"],
      "params": [
          {"key": "full_sync", "type": "bool", "flag": "--full-sync", "default": True,
@@ -338,21 +338,21 @@ TOOLS: list[dict] = [
           "label": "跳过同步直接选股", "hint": "用本地库现有数据跑策略并推送"},
      ],
      "desc": "同步行情（默认全市场）→ ZGe V7 选股 → KIM/飞书推送",
-     "long": "日常模式（= sync.bat = python main.py）。先增量同步当日行情，然后运行 ZGeV7 策略选出"
+     "long": "日常模式（= python main.py）。先增量同步当日行情，然后运行 ZGeV7 策略选出"
              "候选票并推送。会写数据库并发推送消息，每个交易日收盘后跑一次即可。"},
-    {"id": "sel", "name": "选股确认", "bat": "sel.bat", "tab": "daily",
+    {"id": "sel", "name": "选股确认", "tab": "daily",
      "base": ["scripts/sel_today.py"],
      "params": [
          {"key": "date", "type": "date", "default": "", "label": "选股日期",
           "hint": "留空 = 库内最新交易日"},
      ],
      "desc": "按定档 V7 配置复现指定交易日选股结果",
-     "long": "选股确认（= sel.bat = python scripts/sel_today.py [日期]）。用本地库数据按定档 V7 配置"
+     "long": "选股确认（= python scripts/sel_today.py [日期]）。用本地库数据按定档 V7 配置"
              "复现选股（J<20 + 三连缩量 + 深跌过滤 + 36f 评分），只读不推送。"},
-    {"id": "scan", "name": "盘中预扫描", "bat": "scan.bat", "tab": "daily",
+    {"id": "scan", "name": "盘中预扫描", "tab": "daily",
      "base": ["scripts/intraday_scan.py"], "params": [],
      "desc": "实时行情折算重算指标，判定 14:50 前能否尾盘买入",
-     "long": "盘中预扫描（= scan.bat = python scripts/intraday_scan.py）。拉自选池腾讯实时快照，"
+     "long": "盘中预扫描（= python scripts/intraday_scan.py）。拉自选池腾讯实时快照，"
              "按已交易时长折算量能重算指标，输出「预计今日触发 / 观察票」。建议 14:47 后运行，"
              "非交易时段会提示退出。"},
     {"id": "sync_to", "name": "补齐指定交易日", "bat": "—", "tab": "data",
@@ -364,10 +364,10 @@ TOOLS: list[dict] = [
      "desc": "全市场增量补到指定交易日（绕过盘中保护，仅限已完结日）",
      "long": "补历史日（= python scripts/sync_to_date.py 日期）。把全市场增量终点钉在指定已完结交易日，"
              "直接调引擎拉数据，不跑策略不推送。约 55 分钟，适合盘中发现昨日数据缺失时补齐。"},
-    {"id": "backfill", "name": "全量回填历史 K 线", "bat": "backfill.bat", "tab": "data",
+    {"id": "backfill", "name": "全量回填历史 K 线", "tab": "data",
      "base": ["main.py", "--backfill"], "params": [],
      "desc": "全市场历史日线一次性灌入，约 12 分钟（新机 / 缺历史数据时用）",
-     "long": "全量回填（= backfill.bat = python main.py --backfill）。拉取全市场历史日线写入数据库，"
+     "long": "全量回填（= python main.py --backfill）。拉取全市场历史日线写入数据库，"
              "约 12 分钟。仅基础 K 线；换新 PC 或本地数据缺失时用，日常不要跑。"},
     {"id": "industry", "name": "刷新行业映射", "bat": "—", "tab": "data",
      "base": ["scripts/refresh_industry_map.py"],
@@ -383,14 +383,14 @@ TOOLS: list[dict] = [
      "desc": "重建 data/market_cap.json（小市值过滤依赖）",
      "long": "刷新市值缓存（= python scripts/refresh_market_cap.py）。拉全市场总市值写入 "
              "data/market_cap.json，策略市值过滤依赖此缓存。"},
-    {"id": "test", "name": "单元测试", "bat": "test.bat", "tab": "data",
+    {"id": "test", "name": "单元测试", "tab": "data",
      "base": ["-m", "pytest", "-q"],
      "params": [
          {"key": "k", "type": "text", "flag": "-k", "default": "", "label": "用例过滤表达式",
           "hint": "留空 = 跑全部；如 test_config"},
      ],
      "desc": "pytest 全量测试，约 2 分钟（改代码后验证）",
-     "long": "单元测试（= test.bat = python -m pytest -q [-k 表达式]）。跑 tests/ 用例"
+     "long": "单元测试（= python -m pytest -q [-k 表达式]）。跑 tests/ 用例"
              "（含 hypothesis 属性测试），全量约 2 分钟。"},
 ]
 
@@ -531,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/latest_date":
             self._json({"date": latest_trade_date()})
         elif path == "/api/tools":
-            self._json([{k: t[k] for k in ("id", "name", "bat", "tab", "desc", "long", "params")}
+            self._json([{k: t[k] for k in ("id", "name", "tab", "desc", "long", "params")}
                         for t in TOOLS])
         elif path == "/api/tools/status":
             self._json(tool_status())
@@ -588,14 +588,16 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser(description="ZGe 回测 Web 配置页")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--host", default="0.0.0.0",
+                        help="监听地址；0.0.0.0 允许手机等局域网设备访问，仅本机用 127.0.0.1")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     args = parser.parse_args()
 
     import os
     os.chdir(ROOT)  # 引擎按相对路径读 data/，强制工作目录到仓库根
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"Sequoia-X 回测配置页: http://127.0.0.1:{args.port}")
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"Sequoia-X 回测配置页: http://{args.host}:{args.port}")
     print("关闭: Ctrl+C")
     if not args.no_browser:
         webbrowser.open(f"http://127.0.0.1:{args.port}")

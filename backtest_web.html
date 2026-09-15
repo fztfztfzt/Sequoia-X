@@ -349,7 +349,7 @@ async function buildToolTabs() {
     const panel = document.getElementById(TOOL_TABS[t.tab] || TOOL_TABS.data);
     const det = el('details', 'grp');
     const sum = el('summary', null, t.name);
-    sum.appendChild(el('span', 'cnt', t.bat && t.bat !== '—' ? t.bat : ''));
+    sum.appendChild(el('span', 'cnt', t.id));
     det.appendChild(sum);
     det.title = t.long;
     const head = el('div', 'ds'); head.style.cssText = 'padding:4px 12px 0';
@@ -364,8 +364,7 @@ async function buildToolTabs() {
     panel.appendChild(det);
   }
   const note = el('div', 'ds'); note.style.cssText = 'padding:4px 12px 10px';
-  note.textContent = '说明：脚本与根目录 bat 等价；同一时间只能跑一个任务（与回测互斥）。'
-    + 'setup.bat 仅用于新机装机，需命令行运行。';
+  note.textContent = '说明：所有运维操作都在页面完成；同一时间只能跑一个任务（与回测互斥）。';
   document.getElementById(TOOL_TABS.data).appendChild(note);
 }
 async function runTool(t) {
@@ -391,7 +390,7 @@ function showToolCard(t) {
   toolOutBox = box;
   const card = el('div', 'card');
   const head = el('div'); head.id = 'toolHead';
-  head.appendChild(el('h2', null, `🧰 ${t.name}（${t.bat && t.bat !== '—' ? t.bat : t.id}）`));
+  head.appendChild(el('h2', null, `🧰 ${t.name}（${t.id}）`));
   const stop = el('button', 'danger', '■ 强制结束');
   stop.id = 'btnToolStop';
   stop.addEventListener('click', async () => {

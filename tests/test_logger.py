@@ -13,5 +13,5 @@ def test_get_logger_same_instance(name: str) -> None:
     logger1 = get_logger(name)
     logger2 = get_logger(name)
     assert logger1 is logger2
-    # 确保 handler 没有被重复添加
-    assert len(logger1.handlers) == 1
+    # 确保 handler 没有被重复添加（rich 终端 + log/ 文件落盘各一个）
+    assert len(logger1.handlers) == 2

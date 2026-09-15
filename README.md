@@ -1,4 +1,4 @@
-# Sequoia-X: 王者回归 | The King Returns
+﻿# Sequoia-X: 王者回归 | The King Returns
 
 > A 股量化选股系统 V2 | A-Share Quantitative Stock Selection System V2
 
@@ -44,19 +44,22 @@ python main.py --backfill     # 回填模式：全市场历史K线一次性灌�
 
 ### Windows 一键上手（推荐）
 
-新机器 clone 仓库后，双击根目录 `setup.bat` 即可完成：安装 uv → `uv sync` 装依赖 → 从模板生成 `.env`。
+新机器 clone 仓库后：
 
-日常操作全部有对应 bat（双击或命令行均可，支持传参；已存在 `.venv` 时自动优先使用）：
+```bash
+# 1. 安装 uv 并装依赖（也可 pip install .）
+pip install -U uv
+uv sync --extra dev
+
+# 2. 从模板生成 .env，编辑填写推送配置
+copy .env.example .env
+```
+
+日常操作**全部通过 Web 控制台完成**，根目录只保留一个启动脚本：
 
 | bat | 作用 |
 |---|---|
-| `setup.bat` | 新机一键配置环境（uv + 依赖 + .env） |
-| `sync.bat` | 日常模式：增量同步 + 跑策略 + 推送 |
-| `backfill.bat` | 全量回填历史 K 线（约 12 分钟） |
-| `scan.bat` | 盘中预扫描（14:50 尾盘买入判定） |
-| `sel.bat` | 最新交易日选股结果确认 |
-| `web.bat` | 回测 Web 配置页 + 工具箱（http://127.0.0.1:8765） |
-| `test.bat` | 运行单元测试 |
+| `run.bat` | 回测 Web 配置页 + 工具箱（http://127.0.0.1:8765），选股/扫描/同步/回填/测试全在页面执行 |
 
 命令行等价写法：`python main.py` / `python scripts/intraday_scan.py` / `python scripts/sel_today.py`。
 
@@ -72,12 +75,11 @@ pip install .
 
 ### 2. 回测 Web 配置页（含工具箱）
 
-双击 `web.bat`（或 `python backtest_web.py`），浏览器打开 http://127.0.0.1:8765：
+双击 `run.bat`（或 `python backtest_web.py`），浏览器打开 http://127.0.0.1:8765：
 
 - **回测配置**：左侧表单与定档配置同步，支持保存/加载配置、4 窗口对比
-- **🧰 工具箱**：页面内置 `sync / backfill / scan / sel / test` 五个脚本的一键执行
-  （与根目录 bat 完全等价），输出实时回传、可强制结束；回测与脚本同时只能跑一个
-- `setup.bat` 仅用于新机装机，需在命令行运行，不在页面提供
+- **🧰 工具箱**：页面内置 `sync / backfill / scan / sel / test` 等工具的一键执行，
+  输出实时回传、可强制结束；回测与脚本同时只能跑一个
 
 ### 3. 配置环境变量
 
@@ -116,13 +118,13 @@ Sequoia-X/
 ├── main.py                      # 入口：argparse 分发日常/回填模式
 ├── backtest_zge.py              # ZGe 通用回测引擎（复权/T+1/台账，experiments 依赖）
 ├── backtest_web.py              # 回测 Web 配置页（+ backtest_web.html）
-├── setup.bat / sync.bat / ...   # Windows 一键脚本（见上表）
-├── scripts/                     # 独立工具脚本
+├── run.bat                      # 唯一启动脚本：打开 Web 控制台
+├── scripts/                     # 独立工具脚本（均可在 Web 工具箱运行）
 │   ├── intraday_scan.py         # 盘中预扫描（14:45 定时任务调用）
 │   ├── sel_today.py             # 最新交易日选股确认
 │   ├── refresh_industry_map.py  # 刷新行业映射 data/industry_map.json
-│   ├── refresh_market_cap.py    # 刷新市值缓存 data/market_cap.json
-│   └── resume_backfill.py       # 断点续传回填
+│   └── refresh_market_cap.py    # 刷新市值缓存 data/market_cap.json
+├── log/                         # 运行日志（logger 自动落盘 sequoia.log，不入 git）
 ├── experiments/                 # 消融/参数实验脚本（依赖根目录 backtest_zge）
 ├── sequoia_x/                   # 核心包
 │   ├── core/                    # config / logger
@@ -149,10 +151,9 @@ Sequoia-X/
 ## 换新 PC 迁移 | Migration
 
 1. 安装 Python 3.10+（勾选 Add to PATH），clone 本仓库
-2. 双击 `setup.bat`（装 uv → 装依赖 → 生成 `.env`）
-3. 编辑 `.env` 填写推送配置（飞书 Webhook / WXPUSHER / KIM）
-4. 恢复数据（见下节），或双击 `backfill.bat` 全量回填
-5. 双击 `sync.bat` 验证日常流程；`test.bat` 跑一遍测试
+2. `pip install -U uv && uv sync --extra dev` 装依赖；`copy .env.example .env` 后编辑填写推送配置
+3. 恢复数据（见下节），或在 Web 工具箱跑「全量回填历史 K 线」
+4. 双击 `run.bat` 打开控制台，工具箱跑一次「日常选股 + 推送」验证流程
 
 ### 数据恢复
 
@@ -160,7 +161,7 @@ Sequoia-X/
 
 | 文件 | 说明 | 无备份时的替代方案 |
 |---|---|---|
-| `sequoia_v2.db` | 主库（历史 K 线，440MB+） | `backfill.bat` 全量回填（仅基础 K 线） |
+| `sequoia_v2.db` | 主库（历史 K 线，440MB+） | Web 工具箱「全量回填」（仅基础 K 线） |
 | `watchlist.txt` | 自选池 | 手工重建 |
 | `industry_map.json` | 行业映射缓存 | `python scripts/refresh_industry_map.py` 重建 |
 | `market_cap.json` | 市值缓存 | `python scripts/refresh_market_cap.py` 重建 |

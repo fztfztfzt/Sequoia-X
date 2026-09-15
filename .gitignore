@@ -35,6 +35,7 @@ build/
 
 # 日志
 *.log
+/log/
 
 # Hypothesis 测试缓存
 .hypothesis/
