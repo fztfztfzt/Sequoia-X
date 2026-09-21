@@ -60,9 +60,10 @@ def fetch_tencent_quotes(codes: list[str]) -> dict[str, dict]:
         if "~" not in line:
             continue
         f = line.split("~")
-        # f[2]=代码 f[3]=现价 f[4]=昨收 f[5]=今开 f[6]=成交量(手) f[33]=最高 f[34]=最低
+        # f[1]=名称 f[2]=代码 f[3]=现价 f[4]=昨收 f[5]=今开 f[6]=成交量(手) f[33]=最高 f[34]=最低
         try:
             out[f[2]] = {
+                "name": f[1],
                 "price": float(f[3]),
                 "prev_close": float(f[4]),
                 "open": float(f[5]),
@@ -223,14 +224,14 @@ def main() -> None:
     hits.sort(key=lambda x: -x["score"])
     print(f"★ 预计今日触发（全条件通过，{len(hits)} 只）:")
     for r in hits[:10]:
-        print(f"  {r['sym']}  J={r['j']:6.1f}  回撤={r['dd']:5.1f}%  预估量/昨={r['est_ratio']:.2f}  评分={r['score']:.0f}")
+        print(f"  {r['sym']} {quotes.get(r['sym'], {}).get('name', '')}  J={r['j']:6.1f}  回撤={r['dd']:5.1f}%  预估量/昨={r['est_ratio']:.2f}  评分={r['score']:.0f}")
     if not hits:
         print("  （无）")
     print("\n差一条条件的观察票（今日收盘若量价不变即触发）:")
     near = [r for r in rows if r["n_fail"] == 1 and r["score"] > 0]
     near.sort(key=lambda x: -x["score"])
     for r in near[:8]:
-        print(f"  {r['sym']}  J={r['j']:6.1f}  回撤={r['dd']:5.1f}%  差: {','.join(r['fails'])}  评分={r['score']:.0f}")
+        print(f"  {r['sym']} {quotes.get(r['sym'], {}).get('name', '')}  J={r['j']:6.1f}  回撤={r['dd']:5.1f}%  差: {','.join(r['fails'])}  评分={r['score']:.0f}")
     if not near:
         print("  （无）")
 

@@ -305,6 +305,7 @@ def start_backtest4(values: dict, windows: list[dict], end: str = "") -> bool:
                     "trades": result["trades"],
                     "positions": result["positions"],
                     "filtered_days": result["filtered_days"],
+                    "names": result.get("names", {}),
                 })
             with _LOCK:
                 _STATE["result"] = {"kind": "4win", "end": end_used, "windows": rows}

@@ -461,6 +461,7 @@ function setStatus(msg, cls) {
 function fmtPct(x, plus) { return (plus && x > 0 ? '+' : '') + (x * 100).toFixed(2) + '%'; }
 function renderResult(r, root) {
   const sum = r.summary || {};
+  const names = r.names || {};
   const nav = r.nav_curve || [], trades = r.trades || [], pos = r.positions || {};
   const days = nav.length;
   const ret = sum.ret || 0, annual = days ? Math.pow(1 + ret, 252 / days) - 1 : 0;
@@ -524,11 +525,11 @@ function renderResult(r, root) {
   tc.appendChild(el('h2', null, '已平仓交易（' + trades.length + ' 笔）'));
   const tw = el('div'); tw.id = 'tradesWrap';
   const tt = el('table');
-  tt.innerHTML = '<thead><tr><th>代码</th><th>买入日</th><th>卖出日</th><th>分数</th><th>盈亏</th><th>收益率</th><th>卖出原因</th></tr></thead><tbody></tbody>';
+  tt.innerHTML = '<thead><tr><th>股票</th><th>买入日</th><th>卖出日</th><th>分数</th><th>盈亏</th><th>收益率</th><th>卖出原因</th></tr></thead><tbody></tbody>';
   const tb = tt.tBodies[0];
   for (const t of [...trades].sort((a, b) => a.sell_date < b.sell_date ? -1 : 1)) {
     const tr = el('tr');
-    tr.appendChild(el('td', null, t.symbol));
+    tr.appendChild(el('td', null, t.symbol + (names[t.symbol] && names[t.symbol] !== t.symbol ? ' ' + names[t.symbol] : '')));
     tr.appendChild(el('td', null, t.buy_date));
     tr.appendChild(el('td', null, t.sell_date));
     tr.appendChild(el('td', null, t.score ?? ''));
@@ -543,11 +544,11 @@ function renderResult(r, root) {
   pc.appendChild(el('h2', null, '期末持仓（' + Object.keys(pos).length + ' 只）'));
   if (Object.keys(pos).length) {
     const pt = el('table');
-    pt.innerHTML = '<thead><tr><th>代码</th><th>股数</th><th>买入价</th><th>分数</th></tr></thead><tbody></tbody>';
+    pt.innerHTML = '<thead><tr><th>股票</th><th>股数</th><th>买入价</th><th>分数</th></tr></thead><tbody></tbody>';
     const pb = pt.tBodies[0];
     for (const [sym, p] of Object.entries(pos)) {
       const tr = el('tr');
-      tr.appendChild(el('td', null, sym));
+      tr.appendChild(el('td', null, sym + (names[sym] && names[sym] !== sym ? ' ' + names[sym] : '')));
       tr.appendChild(el('td', null, String(p.shares)));
       tr.appendChild(el('td', null, (p.buy_real ?? p.buy_price).toFixed(2)));
       tr.appendChild(el('td', null, String(p.score ?? '')));

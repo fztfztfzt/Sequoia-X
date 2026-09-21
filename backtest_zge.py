@@ -717,7 +717,7 @@ class Backtester:
             })
             if self.judge_out:
                 judge_lines.append(
-                    f"[{d}] [操作] {action} {sym} {shares}股 @{price:.2f} 金额{amount:.0f} — {note}"
+                    f"[{d}] [操作] {action} {sym} {self.names.get(sym, '')} {shares}股 @{price:.2f} 金额{amount:.0f} — {note}"
                 )
 
         for di, d in enumerate(trade_dates):
@@ -1156,6 +1156,7 @@ class Backtester:
             "positions": positions, "final_cash": cash,
             "filtered_days": filtered_days, "daily_ops": daily_ops,
             "judge_lines": judge_lines,
+            "names": dict(self.names),
             "summary": summary,
         }
 
@@ -1197,13 +1198,14 @@ def report(result: dict, init_cash: float | None = None) -> None:
     print(f"期末持仓: {len(result['positions'])} 只")
     print()
     print("=== 已平仓交易 ===")
-    print(f"{'股票':<8}{'买入日':<12}{'卖出日':<12}{'分数':<6}{'盈亏':<10}{'收益%':<8}{'原因'}")
+    names = result.get("names") or {}
+    print(f"{'代码':<8}{'名称':<10}{'买入日':<12}{'卖出日':<12}{'分数':<6}{'盈亏':<10}{'收益%':<8}{'原因'}")
     for t in sorted(trades, key=lambda x: x["sell_date"]):
-        print(f"{t['symbol']:<8}{t['buy_date']:<12}{t['sell_date']:<12}{t['score']:<6}{t['pnl']:>+8.0f}{t['ret']*100:>+7.1f}%  {t['reason']}")
+        print(f"{t['symbol']:<8}{names.get(t['symbol'], ''):<10}{t['buy_date']:<12}{t['sell_date']:<12}{t['score']:<6}{t['pnl']:>+8.0f}{t['ret']*100:>+7.1f}%  {t['reason']}")
     print()
     print("=== 期末持仓 ===")
     for sym, pos in result["positions"].items():
-        print(f"{sym}: {pos['shares']} 股 @ {pos.get('buy_real', pos['buy_price']):.2f}（分数 {pos['score']}）")
+        print(f"{sym} {names.get(sym, '')}: {pos['shares']} 股 @ {pos.get('buy_real', pos['buy_price']):.2f}（分数 {pos['score']}）")
     # 净值曲线写 CSV 供查看
     out = "data/backtest_nav.csv"
     nav.to_csv(out, index=False)
