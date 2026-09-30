@@ -83,8 +83,8 @@ class Backtester:
         self.j_consec_days = 3  # 连续缩量天数
         self.j_consec_loose = 0  # 0=严格连续递减；>0=近 N 日中至少 j_consec_days 日缩量（不要求连续）
         self.j_consec_vol_ma = 0.0  # 0=仅量递减；>0 时要求当日量 < 20日均量 × 此系数
-        self.vol_spike_ma = 0.0  # 放量大涨排除：近 5 日量 > 20日均量 × 此值 且涨幅 > vol_spike_chg 则不选（0=关）
-        self.vol_spike_chg = 0.03  # 放量大涨排除的涨幅阈值（放量日当日涨跌幅）
+        self.vol_spike_ma = 0.0  # 放量排除：近 5 日量 > 20日均量 × 此值则不选（0=关）
+        self.vol_spike_chg = 0.03  # 兼容旧配置，当前放量排除不区分涨跌
         self.stop_vol_ma = STOP_VOL_MA  # 止损量能门槛：当日量 ≥ 20日均量×此值才止损（0=无条件止损）
         self.disable_stop_loss = False  # True=完全关闭止损规则
         self.stop_loss_pct = STOP_LOSS  # 止损幅度（当日 low 击穿买入价×(1-此值) 触发，次日开盘卖出）
@@ -114,6 +114,10 @@ class Backtester:
         self.clear_strong_on_weak = False  # 强转弱清仓：非强市日清掉强市模式买入的持仓
         self.monthly_profit_clear = False  # 月末盈利清仓：每月最后交易日盈利持仓清仓、亏损拿住
         self.monthly_clear_day = 0  # 清仓日：0=每月最后交易日；>0=每月该自然日（含）后第一个交易日
+        self.hold_through_holiday = False  # 长假顺延清仓：月末清仓日与下一交易日间隔 > holiday_gap_days 时顺延到节后第一个交易日
+        self.holiday_gap_days = 6  # 长假判定：间隔 >6 自然日才算长假（国庆/春节；五一 6 天、元旦 5 天不顺延）
+        self.holiday_clear_allow_buy = False  # 顺延后的清仓日是否允许当天买入（A股卖出资金当日可用）
+        self.holiday_clear_dates: set[str] = set()  # 顺延后的清仓日（内部状态）
         self.index_strong_buy = False  # 大盘强势时不空仓，改买强势方向（板块强度≥中位且近20日上涨）
         self.strong_j_max = 50.0  # 强势方向买入的 J 上限：J 超过此值（高位过热）不买（0=关；选股于 _strong_candidates 接入）
         self.strong_ret20_max = 0.0  # 强势方向近20日涨幅上限（0=关）：防止情绪顶点追高（300014 案例）
@@ -396,6 +400,51 @@ class Backtester:
         imax = int(hi.iloc[lo: idx + 1].idxmax())
         return float(hi.iloc[imax]), imax
 
+    def _passes_buy_filters(self, sym: str, ind: pd.DataFrame, idx: int, d: str, strong_day: bool) -> bool:
+        if strong_day:
+            return True
+        row = ind.iloc[idx]
+        if self.buy_filter:
+            if self.buy_filter == 1 or self.buy_filter == 2:
+                recent_low = False
+                for j in range(idx - 3, idx):
+                    if j < 5:
+                        break
+                    if ind.iloc[j]["low"] <= ind.iloc[j - 5:j]["low"].min():
+                        recent_low = True
+                        break
+                if self.buy_filter == 1 and recent_low:
+                    return False
+                if self.buy_filter == 2 and recent_low and idx >= 4:
+                    ma5 = ind.iloc[idx - 4:idx + 1]["close"].mean()
+                    if row["close"] < ma5:
+                        return False
+            elif self.buy_filter == 3 and idx >= self.buy_filter_dd_win:
+                w = self.buy_filter_dd_win
+                if self.buy_filter_dd_peak:
+                    hi_win, peak_i = self._recent_peak_high(ind, idx, w, self.buy_filter_dd_peak)
+                    if self.buy_filter_dd_peak_j50:
+                        jv = ind["j"].iloc[peak_i: idx + 1].to_numpy()
+                        below = jv < 20
+                        ok = False
+                        if below.any():
+                            first_low = int(below.argmax())
+                            ok = bool((jv[first_low:] >= 50).any())
+                        if not ok:
+                            return False
+                else:
+                    hi_win = ind.iloc[idx - w + 1:idx + 1]["high"].max()
+                if row["close"] >= hi_win * (1 - self.buy_filter_dd):
+                    return False
+        if self.sector_filter:
+            industry = self.industries.get(sym, "")
+            if industry:
+                strength = self._sector_strength(industry, d)
+                median = self._sector_median(d)
+                if strength is None or median is None or strength < median:
+                    return False
+        return True
+
     def _date_idx(self, ind: pd.DataFrame, d: str) -> int:
         try:
             return ind.index[ind["date"] == d][0]
@@ -634,35 +683,10 @@ class Backtester:
 
     def _exec_buy(self, _log, sym: str, price: float, shares, real_price, cost,
                   d: str, di: int, score: float, strong: bool, ind, idx: int,
-                  signal_close: float | None = None) -> None:
-        """执行买入（close/open_next 两模式共用）：扣现金、写日志、建持仓。
-
-        shares/real_price/cost 为 None 时按当日预算现算（open_next 路径）。
-        """
+                  signal_close: float | None = None) -> float:
+        """执行买入（close/open_next 两模式共用）：扣现金、写日志、建持仓。"""
         factor = self._real_factor(sym)
         real_price = price / factor
-        # 预算：open_next 路径在执行日现算（用执行日现金与净值口径，保守）
-        if shares is None:
-            # 同日多笔挂单按分数占比分摊当日预算（与 close 模式的 total_score 归一化一致）
-            total_score = sum(o["score"] for o in self._pending_orders) or score
-            equity_now = self.init_cash
-            for sym0, pos0 in getattr(self, "_positions_ref", {}).items():
-                ind0 = self.ind_map[sym0]
-                idx0 = self._date_idx(ind0, d)
-                if idx0 >= 0:
-                    equity_now += pos0["shares"] * ind0.iloc[idx0]["close"] / self._real_factor(sym0)
-                else:
-                    equity_now += pos0["shares"] * pos0["buy_price"] / self._real_factor(sym0)
-            budget = min(getattr(self, "_cash_ref", self.init_cash), equity_now * self.max_daily_buy_ratio)
-            alloc = budget * score / total_score
-            if self.min_buy_ratio > 0 and alloc + 1e-9 * equity_now < equity_now * self.min_buy_ratio:
-                return 0.0  # 低于最小仓位，放弃
-            shares = int(alloc / real_price / 100) * 100
-            if shares < 100:
-                return 0.0
-            cost = shares * real_price
-            if cost > self._cash_ref:
-                return 0.0
         j_val = ind.iloc[idx]["j"] if idx >= 0 else float("nan")
         gap_note = f" T+1开盘成交(信号收盘{signal_close:.2f})" if signal_close else ""
         _log("买入", d, sym, shares, real_price, cost,
@@ -676,6 +700,7 @@ class Backtester:
         return cost
 
     def run(self) -> dict:
+        self._pending_orders = []
         trade_dates = load_trade_dates(self.start, self.end)
         cash = self.init_cash
 
@@ -695,6 +720,17 @@ class Backtester:
             for _m, _ds in by_month.items():
                 sel = [x for x in _ds if int(x[8:10]) >= self.monthly_clear_day]
                 self.monthly_clear_dates.add(sel[0] if sel else _ds[-1])
+
+        # 长假顺延：清仓日跨长假（如 9/30 → 10/8）时挪到节后第一个交易日，持有过节吃节后首日
+        if self.hold_through_holiday:
+            for _i, _d in enumerate(trade_dates[:-1]):
+                if _d not in self.monthly_clear_dates:
+                    continue
+                _nxt = trade_dates[_i + 1]
+                if (date.fromisoformat(_nxt) - date.fromisoformat(_d)).days > self.holiday_gap_days:
+                    self.monthly_clear_dates.discard(_d)
+                    self.monthly_clear_dates.add(_nxt)
+                    self.holiday_clear_dates.add(_nxt)
 
         # 预热期：回测起点前先跑状态机（不交易，不消费首个B1标记），避免起点一刀切
         if self.skip_first_b1_after_high and self.warmup_days > 0:
@@ -741,10 +777,10 @@ class Backtester:
                     continue  # 停牌无法判断，继续持有
                 row = ind.iloc[idx]
 
-                # 已标记止损（low 击穿）→ 次日开盘卖出；若当日为最后一天则按收盘
+                # 已标记止损（low 击穿）→ 次日开盘卖出
                 if pos.get("pending"):
                     factor = self._real_factor(sym)
-                    sell_price = (row["open"] if di < len(trade_dates) - 1 else row["close"]) / factor
+                    sell_price = row["open"] / factor
                     reason = pos["pending"]
                     cash += pos["shares"] * sell_price * (1 - FEE_RATE)
                     pnl = (sell_price - pos["buy_price"] / factor) * pos["shares"]
@@ -881,9 +917,11 @@ class Backtester:
 
             # 月末盈利清仓：每月最后一个交易日，盈利持仓全部清仓落袋，亏损持仓拿住不动
             #   （清仓当天不买入，下月初重新建仓；月末清仓后现金充足，月初可重仓）
-            skip_buy_today = False
+            skip_buy_today = self.monthly_profit_clear and d in self.monthly_clear_dates
+            if skip_buy_today and self.holiday_clear_allow_buy and d in self.holiday_clear_dates:
+                skip_buy_today = False
             if self.monthly_profit_clear and d in self.monthly_clear_dates and positions:
-                skip_buy_today = True
+                # 长假顺延的清仓日，卖出资金当日可用，可按参数允许同日买入
                 for sym in list(positions):
                     pos = positions[sym]
                     ind = self.ind_map[sym]
@@ -953,22 +991,74 @@ class Backtester:
             # 3.5) T+1 开盘执行昨日挂单（exec_price="open_next" 实盘口径）：
             #   昨日收盘选出的订单今日开盘价成交；开盘高于信号收盘×(1+gap) 放弃（追高保护）
             if self.exec_price == "open_next" and self._pending_orders:
-                still_pending = []
-                for od in self._pending_orders:
-                    ind = self.ind_map[od["symbol"]]
-                    idx = self._date_idx(ind, d)
-                    if idx < 0:
-                        still_pending.append(od)  # 停牌顺延
-                        continue
-                    open_price = ind.iloc[idx]["open"]
-                    if self.open_gap_max > 0 and open_price > od["signal_close"] * (1 + self.open_gap_max):
-                        continue  # 高开超限，放弃
-                    cost = self._exec_buy(_log, od["symbol"], open_price, None, None, None, d, di,
-                                          od["score"], od["strong"], ind, idx,
-                                          signal_close=od["signal_close"])
-                    if cost:
+                pending_orders = self._pending_orders
+                self._pending_orders = []
+                if not (market_blocked or in_cooldown or skip_buy_today):
+                    executable = []
+                    pending_symbols = set()
+                    current_total_slots = self.max_total_positions
+                    current_min_buy_ratio = self.min_buy_ratio
+                    current_buy_ratio = self.max_daily_buy_ratio
+                    current_use_weak = not strong_day
+                    if self.weak_from_date and d < self.weak_from_date:
+                        current_use_weak = False
+                    if current_use_weak:
+                        if self.weak_max_total_positions > 0:
+                            current_total_slots = self.weak_max_total_positions
+                        if self.weak_min_buy_ratio > 0:
+                            current_min_buy_ratio = self.weak_min_buy_ratio
+                        if self.max_daily_buy_ratio_weak > 0:
+                            current_buy_ratio = self.max_daily_buy_ratio_weak
+                    for od in pending_orders:
+                        sym = od["symbol"]
+                        ind = self.ind_map[sym]
+                        idx = self._date_idx(ind, d)
+                        if idx < 0:
+                            self._pending_orders.append(od)  # 停牌顺延
+                            continue
+                        if sym in positions or sym in pending_symbols:
+                            continue
+                        if self.clear_strong_on_weak and od["strong"] and not strong_day:
+                            continue
+                        open_price = ind.iloc[idx]["open"]
+                        if self.open_gap_max > 0 and open_price > od["signal_close"] * (1 + self.open_gap_max):
+                            continue  # 高开超限，放弃
+                        executable.append((od, ind, idx, open_price))
+                        pending_symbols.add(sym)
+                    total_score = sum(od["score"] for od, _, _, _ in executable)
+                    equity_now = cash
+                    for sym0, pos0 in positions.items():
+                        ind0 = self.ind_map[sym0]
+                        idx0 = self._date_idx(ind0, d)
+                        if idx0 >= 0:
+                            equity_now += pos0["shares"] * ind0.iloc[idx0]["close"] / self._real_factor(sym0)
+                        else:
+                            equity_now += pos0["shares"] * pos0["buy_price"] / self._real_factor(sym0)
+                    opening_cash = cash
+                    for od, ind, idx, open_price in executable:
+                        if current_total_slots > 0 and len(positions) >= current_total_slots:
+                            break
+                        factor = self._real_factor(od["symbol"])
+                        real_price = open_price / factor
+                        budget = opening_cash
+                        if current_buy_ratio > 0:
+                            budget = min(budget, equity_now * current_buy_ratio)
+                        alloc = budget * od["score"] / total_score
+                        if current_min_buy_ratio > 0 and alloc + 1e-9 * equity_now < equity_now * current_min_buy_ratio:
+                            continue
+                        shares = int(alloc / real_price / 100) * 100
+                        if shares < 100:
+                            continue
+                        cost = shares * real_price
+                        if cost > cash:
+                            continue
+                        cost = self._exec_buy(
+                            _log, od["symbol"], open_price, shares, real_price, cost, d, di,
+                            od["score"], od["strong"], ind, idx,
+                            signal_close=od["signal_close"],
+                        )
                         cash -= cost
-                self._pending_orders = still_pending
+                        self._cash_ref = cash
 
             if market_blocked or in_cooldown:
                 filtered_days += 1
@@ -1013,6 +1103,16 @@ class Backtester:
                                           "price": ind.iloc[idx]["close"]})
                     else:
                         cands = cands[: min(len(cands), slots)]
+                filtered_cands = []
+                for c in cands:
+                    ind = self.ind_map[c["symbol"]]
+                    idx = self._date_idx(ind, d)
+                    if c["price"] <= 0 or idx < 0:
+                        continue
+                    if not self._passes_buy_filters(c["symbol"], ind, idx, d, strong_day):
+                        continue
+                    filtered_cands.append(c)
+                cands = filtered_cands
                 if cands and cash > 0 and not skip_buy_today:
                     # 每日买入预算：默认全部现金；开启仓位控制时上限 = 当日净值 × max_daily_buy_ratio
                     equity_now = cash
@@ -1025,11 +1125,11 @@ class Backtester:
                         else:
                             equity_now += pos0["shares"] * pos0["buy_price"] / factor0  # 停牌按买入价计
                     buy_budget = cash
-                    if self.max_daily_buy_ratio > 0:
+                    ratio = self.max_daily_buy_ratio
+                    if use_weak and self.max_daily_buy_ratio_weak > 0:
+                        ratio = self.max_daily_buy_ratio_weak
+                    if ratio > 0:
                         # 强市重仓、弱市轻仓：大盘强势日用重仓预算，否则用轻仓预算
-                        ratio = self.max_daily_buy_ratio
-                        if use_weak and self.max_daily_buy_ratio_weak > 0:
-                            ratio = self.max_daily_buy_ratio_weak
                         buy_budget = min(buy_budget, equity_now * ratio)
                     total_score = sum(c["score"] for c in cands)
                     if total_score <= 0:
@@ -1038,62 +1138,17 @@ class Backtester:
                         ind = self.ind_map[c["symbol"]]
                         idx = self._date_idx(ind, d)
                         price = c["price"]
-                        if price <= 0 or idx < 0:
-                            continue
                         if self.exec_price == "open_next":
                             # T+1 开盘成交：T 日只挂单，价格/缺口判定推迟到明日开盘
-                            if c["symbol"] in positions:
+                            if c["symbol"] in positions or any(
+                                order["symbol"] == c["symbol"] for order in self._pending_orders
+                            ):
                                 continue
                             self._pending_orders.append({
                                 "symbol": c["symbol"], "score": c["score"],
                                 "signal_close": price, "strong": strong_day,
                             })
                             continue
-                        if self.buy_filter and not strong_day:
-                            row = ind.iloc[idx]
-                            if self.buy_filter == 1 or self.buy_filter == 2:
-                                # 前 3 日内曾创（各自前 5 日）新低 → 下跌动能未衰竭，不接飞刀
-                                recent_low = False
-                                for j in range(idx - 3, idx):
-                                    if j < 5:
-                                        break
-                                    if ind.iloc[j]["low"] <= ind.iloc[j - 5:j]["low"].min():
-                                        recent_low = True
-                                        break
-                                if recent_low:
-                                    continue
-                                if self.buy_filter == 2 and idx >= 4:
-                                    ma5 = ind.iloc[idx - 4:idx + 1]["close"].mean()
-                                    if row["close"] < ma5:
-                                        continue
-                            elif self.buy_filter == 3 and idx >= self.buy_filter_dd_win:
-                                # 距 N 日高点回撤 < buy_filter_dd → 下跌初期，不买（等深跌确认）
-                                w = self.buy_filter_dd_win
-                                if self.buy_filter_dd_peak:
-                                    hi_win, peak_i = self._recent_peak_high(ind, idx, w, self.buy_filter_dd_peak)
-                                    # 峰值后的第一个 B1 不买：J 须先跌破 20（第一段超卖）、再回升 ≥50，
-                                    # 当前这轮 B1 才是「第二段超卖」；峰值日当天 J 高不算
-                                    if self.buy_filter_dd_peak_j50:
-                                        jv = ind["j"].iloc[peak_i: idx + 1].to_numpy()
-                                        below = jv < 20
-                                        ok = False
-                                        if below.any():
-                                            first_low = int(below.argmax())
-                                            ok = bool((jv[first_low:] >= 50).any())
-                                        if not ok:
-                                            continue
-                                else:
-                                    hi_win = ind.iloc[idx - w + 1:idx + 1]["high"].max()
-                                if row["close"] >= hi_win * (1 - self.buy_filter_dd):
-                                    continue
-                        if self.sector_filter and not strong_day:
-                            # 板块强度过滤：只买板块近 sector_win 日涨幅 ≥ 当日全部板块中位数（相对强势）
-                            industry = self.industries.get(c["symbol"], "")
-                            if industry:
-                                strength = self._sector_strength(industry, d)
-                                median = self._sector_median(d)
-                                if strength is None or median is None or strength < median:
-                                    continue
                         factor = self._real_factor(c["symbol"])
                         real_price = price / factor
                         alloc = buy_budget * c["score"] / total_score

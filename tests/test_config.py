@@ -19,6 +19,8 @@ def test_env_overrides_default(db_path: str, monkeypatch) -> None:
     from sequoia_x.core.config import Settings
     s = Settings()
     assert s.db_path == db_path
+    assert s.dsa_base_url == "http://127.0.0.1:8000"
+    assert s.dsa_timeout_seconds == 10.0
 
 
 # Feature: sequoia-x-v2, Property 2: 缺失必填字段触发 ValidationError

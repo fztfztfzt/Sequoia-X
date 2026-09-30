@@ -51,7 +51,9 @@ python main.py --backfill     # 回填模式：全市场历史K线一次性灌�
 pip install -U uv
 uv sync --extra dev
 
-# 2. 从模板生成 .env，编辑填写推送配置
+# 2. DSA 已作为普通子目录包含在主仓，无需初始化 submodule
+
+# 3. 从模板生成 .env，编辑填写推送配置
 copy .env.example .env
 ```
 
@@ -78,10 +80,27 @@ pip install .
 双击 `run.bat`（或 `python backtest_web.py`），浏览器打开 http://127.0.0.1:8765：
 
 - **回测配置**：左侧表单与定档配置同步，支持保存/加载配置、4 窗口对比
+- **看盘与研究**：A 股行情、K 线、选股结果，以及可选的单股深度分析
 - **🧰 工具箱**：页面内置 `sync / backfill / scan / sel / test` 等工具的一键执行，
   输出实时回传、可强制结束；回测与脚本同时只能跑一个
 
-### 3. 配置环境变量
+### 3. 单股深度研究（可选）
+
+深度研究由主仓内的 `services/daily-stock-analysis` 普通子目录作为独立 sidecar 提供。它使用独立的 `.venv-dsa` 和配置文件；未安装或启动失败时，`run.bat` 会跳过该服务，原有行情、选股和回测仍可正常使用。
+
+```bat
+REM 首次安装（推荐 Python 3.11）
+py -3.11 -m venv .venv-dsa
+.venv-dsa\Scripts\python.exe -m pip install -U pip
+.venv-dsa\Scripts\python.exe -m pip install -r services\daily-stock-analysis\requirements.txt
+
+REM DSA 的 LLM、新闻和数据源密钥使用自己的配置文件
+copy services\daily-stock-analysis\.env.example services\daily-stock-analysis\.env
+```
+
+编辑 `services\daily-stock-analysis\.env`。若本机已登录 MyFlicker，可使用 `GENERATION_BACKEND=flick_cli`、`FLICK_PROJECT_ID=<当前项目 ID>`，无需传统 LLM API Key；也可配置常规 LiteLLM 渠道。根目录 `.env` 中的 `DSA_BASE_URL` 默认保持 `http://127.0.0.1:8000`。之后双击 `run.bat` 会自动启动 DSA 并检查健康状态。
+
+### 4. 配置环境变量
 
 ```bash
 cp .env.example .env
@@ -89,7 +108,7 @@ cp .env.example .env
 # 可选：配置 WXPUSHER_APP_TOKEN / WXPUSHER_UIDS 后，推送优先走微信（WxPusher），失败自动回退飞书
 ```
 
-### 4. 首次回填历史数据
+### 5. 首次回填历史数据
 
 ```bash
 python main.py --backfill
@@ -97,7 +116,7 @@ python main.py --backfill
 
 约 12 分钟完成 ~5200 只 A 股历史后复权日 K 数据回填。
 
-### 5. 日常运行
+### 6. 日常运行
 
 ```bash
 python main.py
@@ -124,7 +143,10 @@ Sequoia-X/
 │   ├── sel_today.py             # 最新交易日选股确认
 │   ├── refresh_industry_map.py  # 刷新行业映射 data/industry_map.json
 │   └── refresh_market_cap.py    # 刷新市值缓存 data/market_cap.json
-├── log/                         # 运行日志（logger 自动落盘 sequoia.log，不入 git）
+├── services/
+│   └── daily-stock-analysis/     # 多市场单股深度研究 sidecar（主仓普通子目录）
+├── .venv-dsa/                    # DSA 独立 Python 环境（不入 git）
+├── log/                          # 运行日志（logger 自动落盘 sequoia.log，不入 git）
 ├── experiments/                 # 消融/参数实验脚本（依赖根目录 backtest_zge）
 ├── sequoia_x/                   # 核心包
 │   ├── core/                    # config / logger
@@ -152,8 +174,9 @@ Sequoia-X/
 
 1. 安装 Python 3.10+（勾选 Add to PATH），clone 本仓库
 2. `pip install -U uv && uv sync --extra dev` 装依赖；`copy .env.example .env` 后编辑填写推送配置
-3. 恢复数据（见下节），或在 Web 工具箱跑「全量回填历史 K 线」
-4. 双击 `run.bat` 打开控制台，工具箱跑一次「日常选股 + 推送」验证流程
+3. 如需单股深度研究，按上文建立 `.venv-dsa` 并配置 `services\daily-stock-analysis\.env`
+4. 恢复数据（见下节），或在 Web 工具箱跑「全量回填历史 K 线」
+5. 双击 `run.bat` 打开控制台，工具箱跑一次「日常选股 + 推送」验证流程
 
 ### 数据恢复
 

@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     # Kim 网关配置（参考 game-watchman/c7KimRobot.py：C7 KIM 代理网关私聊）
     kim_gateway_url: str = "http://172.28.212.159:5000"  # KIM 代理网关地址
     kim_username: str = "fangzhengtao"                   # 私聊目标用户名
+    dsa_base_url: str = "http://127.0.0.1:8000"
+    dsa_timeout_seconds: float = 10.0
 
     model_config = SettingsConfigDict(
         env_file=".env",

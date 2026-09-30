@@ -16,11 +16,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 import webbrowser
 from collections import deque
 from datetime import date
@@ -32,11 +35,37 @@ import backtest_zge  # noqa: F401  引擎模块级开关（SCORE_BASE_MODE / FEE
 from sequoia_x.backtest.presets import make_final_v7
 from sequoia_x.core.config import get_settings
 from sequoia_x.data.engine import DataEngine
+from sequoia_x.notify.stock_names import get_stock_names
+from sequoia_x.research import DsaClient, DsaClientError, ResearchReportStore
 from sequoia_x.strategy.zge import ZGeStrategy
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_DIR = ROOT / "data" / "backtest_configs"
 HTML_FILE = ROOT / "backtest_web.html"
+MARKET_HTML = ROOT / "market_web.html"
+STATIC_DIR = ROOT / "static"
+WATCHLIST_FILE = ROOT / "data" / "watchlist.txt"
+INDUSTRY_FILE = ROOT / "data" / "industry_map.json"
+MCAP_FILE = ROOT / "data" / "market_cap.json"
+RESEARCH_STORE = ResearchReportStore(ROOT / "data" / "research_reports.json")
+
+
+CONFIG_NAME_RE = re.compile(r"^[\w\-\u4e00-\u9fff]+$")
+
+
+def _config_path(name: str) -> Path | None:
+    clean = name.strip()
+    if clean.lower().endswith(".json"):
+        clean = clean[:-5]
+    if not clean or not CONFIG_NAME_RE.fullmatch(clean):
+        return None
+    return CONFIG_DIR / f"{clean}.json"
+
+
+def _dsa_client() -> DsaClient:
+    settings = get_settings()
+    return DsaClient(settings.dsa_base_url, settings.dsa_timeout_seconds)
+
 
 # ---------------------------------------------------------------------------
 # 字段 schema：与 sequoia_x/backtest/presets.py 定档配置（2026-09-07）保持同步。
@@ -68,8 +97,7 @@ FIELDS: list[dict] = [
     {"key": "j_consec_vol_ma", "label": "缩量量能上限（×20日均量）", "group": "选股规则", "type": "float", "default": 1.0,
      "hint": "0=仅量递减；>0 要求当日量 < 20日均量 × 此系数"},
     {"key": "vol_spike_ma", "label": "放量排除（×20日均量）", "group": "选股规则", "type": "float", "default": 1.2,
-     "hint": "近5日量 > 20日均量×此值 且涨幅超阈值则不选；0=关"},
-    {"key": "vol_spike_chg", "label": "放量排除涨幅阈值", "group": "选股规则", "type": "float", "default": 0.03},
+     "hint": "近5日量 > 20日均量×此值则不选（无论涨跌）；0=关"},
     {"key": "buy_filter", "label": "左侧买入过滤", "group": "选股规则", "type": "int", "default": 3,
      "options": {"0": "关", "1": "前3日内现新低不买", "2": "收盘<MA5且前3日新低不买", "3": "距60日高回撤<阈值不买"}},
     {"key": "buy_filter_dd", "label": "深跌回撤阈值", "group": "选股规则", "type": "float", "default": 0.25,
@@ -227,7 +255,8 @@ def start_backtest(values: dict) -> bool:
     def _worker():
         try:
             bt = make_bt(values)
-            _STATE["stage"] = "回测中…"
+            with _LOCK:
+                _STATE["stage"] = "回测中…"
             result = bt.run()
             with _LOCK:
                 _STATE["result"] = result
@@ -282,7 +311,8 @@ def start_backtest4(values: dict, windows: list[dict], end: str = "") -> bool:
             bt = make_bt({**values, "start": first_start, "end": end_used})
             rows = []
             for w in windows:
-                _STATE["stage"] = f"回测中：{w['label']}…"
+                with _LOCK:
+                    _STATE["stage"] = f"回测中：{w['label']}…"
                 bt.start = w["start"]
                 bt.end = end_used
                 bt._b1_state = {}          # 重置 B1 状态机（含前高标记），避免窗口间串扰
@@ -476,6 +506,282 @@ def tool_status() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 看盘页数据（只读）：market_web.html 的数据源。
+# 自选池名称取 watchlist.txt；全市场代码的名称按需批量走腾讯接口补（stock_names）。
+# ---------------------------------------------------------------------------
+_WL_LINE = re.compile(r"^(SH|SZ)(\d{6})\s+(\S.*)$")
+_INDUSTRY_PREFIX = re.compile(r"^[A-Z]\d+")
+_CHUNK = 800  # SQLite 变量数上限保守值
+
+
+def _load_json_map(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _short_industry(raw: str) -> str:
+    """`J66货币金融服务` -> `货币金融服务`。"""
+    return _INDUSTRY_PREFIX.sub("", raw or "").strip()
+
+
+def _to_prefixed(symbol: str) -> str:
+    return ("SH" if symbol.startswith(("6", "9")) else "SZ") + symbol
+
+
+def _load_watchlist() -> list[dict]:
+    """`SH600667 太极实业` -> [{symbol, code, name}]，保持文件顺序。"""
+    rows: list[dict] = []
+    try:
+        text = WATCHLIST_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for line in text.splitlines():
+        m = _WL_LINE.match(line.strip())
+        if m:
+            rows.append({
+                "symbol": m.group(2),
+                "code": m.group(1) + m.group(2),
+                "name": m.group(3).strip(),
+            })
+    return rows
+
+
+def _latest_bars(symbols: list[str]) -> dict[str, list[tuple]]:
+    """每只票最近 2 根 K 线，用于算涨跌幅：{symbol: [(date, close, turnover), ...]} 倒序。"""
+    out: dict[str, list[tuple]] = {}
+    if not symbols:
+        return out
+    db = str(get_settings().db_path)
+    with sqlite3.connect(db) as conn:
+        for i in range(0, len(symbols), _CHUNK):
+            part = symbols[i:i + _CHUNK]
+            marks = ",".join("?" * len(part))
+            sql = (
+                "SELECT symbol, date, close, turnover FROM ("
+                "  SELECT symbol, date, close, turnover,"
+                "         ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn"
+                f"  FROM stock_daily WHERE symbol IN ({marks})"
+                ") WHERE rn <= 2 ORDER BY symbol, date DESC"
+            )
+            for sym, d, close, turnover in conn.execute(sql, part):
+                out.setdefault(sym, []).append((d, close, turnover))
+    return out
+
+
+def market_meta() -> dict:
+    return {
+        "latest_date": latest_trade_date(),
+        "watchlist_size": len(_load_watchlist()),
+    }
+
+
+def market_watchlist() -> dict:
+    wl = _load_watchlist()
+    bars = _latest_bars([r["symbol"] for r in wl])
+    industry = _load_json_map(INDUSTRY_FILE)
+    mcap = _load_json_map(MCAP_FILE)
+    latest = latest_trade_date()
+    rows = []
+    for r in wl:
+        b = bars.get(r["symbol"]) or []
+        close = b[0][1] if b else None
+        prev = b[1][1] if len(b) > 1 else None
+        rows.append({
+            **r,
+            "date": b[0][0] if b else None,
+            "close": close,
+            "chg": (close / prev - 1) * 100 if close and prev else None,
+            "turnover": b[0][2] if b else None,
+            "mcap": mcap.get(r["symbol"]),
+            "industry": _short_industry(industry.get(r["symbol"], "")),
+            "stale": bool(b and b[0][0] != latest),
+        })
+    return {"date": latest, "rows": rows}
+
+
+def market_search(q: str, limit: int = 40) -> dict:
+    """空查询返回自选池；非空时自选池命中优先，再用库内代码补足。"""
+    q = (q or "").strip()
+    wl = _load_watchlist()
+    if not q:
+        return {"rows": [{**r, "in_watchlist": True} for r in wl[:limit]], "total": len(wl)}
+    ql = q.lower()
+    hits: list[dict] = []
+    seen: set[str] = set()
+    for r in wl:
+        if ql in r["symbol"] or ql in r["name"].lower():
+            hits.append({**r, "in_watchlist": True})
+            seen.add(r["symbol"])
+    if len(hits) < limit:
+        db = str(get_settings().db_path)
+        with sqlite3.connect(db) as conn:
+            found = [row[0] for row in conn.execute(
+                "SELECT DISTINCT symbol FROM stock_daily WHERE symbol LIKE ? ORDER BY symbol LIMIT ?",
+                (f"%{q}%", limit * 2),
+            )]
+        extra = [s for s in found if s not in seen][: limit - len(hits)]
+        if extra:
+            names = get_stock_names(extra)  # 只补最终要展示的那批，避免全市场拉名称
+            hits.extend({
+                "symbol": s,
+                "code": _to_prefixed(s),
+                "name": names.get(s, s),
+                "in_watchlist": False,
+            } for s in extra)
+    return {"rows": hits[:limit], "total": len(hits)}
+
+
+_TENCENT_URL = "https://qt.gtimg.cn/q="
+
+
+def _tencent_quotes(symbols: list[str]) -> dict[str, dict]:
+    """腾讯实时快照 {6位代码: {...}}。返回真实价（未复权），与库内后复权价不同。"""
+    out: dict[str, dict] = {}
+    for i in range(0, len(symbols), 60):  # 控制 URL 长度
+        part = symbols[i:i + 60]
+        query = ",".join(("sh" if s.startswith(("6", "9")) else "sz") + s for s in part)
+        try:
+            req = urllib.request.Request(
+                _TENCENT_URL + query, headers={"User-Agent": "Mozilla/5.0"}
+            )
+            text = urllib.request.urlopen(req, timeout=8).read().decode("gbk")
+        except Exception:
+            continue
+        for line in text.strip().split(";"):
+            f = line.split("~")
+            if len(f) < 35:
+                continue
+            try:
+                out[f[2]] = {
+                    "name": f[1],
+                    "price": float(f[3]),
+                    "prev_close": float(f[4]),
+                    "open": float(f[5]),
+                    "volume": float(f[6]) * 100,  # 手 -> 股
+                    "high": float(f[33]),
+                    "low": float(f[34]),
+                }
+            except (ValueError, IndexError):
+                continue
+    return out
+
+
+def market_quotes(symbols: list[str] | None = None) -> dict:
+    """自选池实时快照；失败时返回空 rows，前端回退到库内后复权收盘。"""
+    if not symbols:
+        symbols = [r["symbol"] for r in _load_watchlist()]
+    rows = {}
+    for sym, v in _tencent_quotes(symbols).items():
+        prev = v["prev_close"]
+        rows[sym] = {**v, "chg": (v["price"] / prev - 1) * 100 if prev else None}
+    return {"rows": rows, "count": len(rows)}
+
+
+def market_kline(symbol: str, limit: int = 260) -> dict:
+    sym = re.sub(r"^(SH|SZ)", "", (symbol or "").strip().upper())
+    if not re.fullmatch(r"\d{6}", sym):
+        return {"error": "代码格式错误，应为 6 位数字"}
+    limit = max(30, min(int(limit), 1200))
+    db = str(get_settings().db_path)
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute(
+            "SELECT date, open, high, low, close, volume, turnover FROM stock_daily "
+            "WHERE symbol = ? ORDER BY date DESC LIMIT ?",
+            (sym, limit),
+        ).fetchall()
+    if not rows:
+        return {"error": f"库内无 {sym} 的行情数据"}
+    bars = [
+        {"date": d, "open": o, "high": h, "low": l, "close": c, "volume": v, "turnover": t}
+        for d, o, h, l, c, v, t in reversed(rows)
+    ]
+    wl = next((r for r in _load_watchlist() if r["symbol"] == sym), None)
+    name = wl["name"] if wl else get_stock_names([sym]).get(sym, sym)
+    industry = _load_json_map(INDUSTRY_FILE)
+    mcap = _load_json_map(MCAP_FILE)
+    closes = [b["close"] for b in bars if b["close"] is not None]
+    last, prev = bars[-1], (bars[-2] if len(bars) > 1 else None)
+    return {
+        "symbol": sym,
+        "code": wl["code"] if wl else _to_prefixed(sym),
+        "name": name,
+        "in_watchlist": bool(wl),
+        "industry": _short_industry(industry.get(sym, "")),
+        "mcap": mcap.get(sym),
+        "bars": bars,
+        "stats": {
+            "last_date": last["date"],
+            "close": last["close"],
+            "chg": (last["close"] / prev["close"] - 1) * 100
+                   if prev and prev["close"] and last["close"] else None,
+            "high": max(closes) if closes else None,
+            "low": min(closes) if closes else None,
+            "turnover_avg": sum(b["turnover"] or 0 for b in bars) / len(bars) if bars else None,
+        },
+    }
+
+
+def research_health() -> dict:
+    return _dsa_client().health()
+
+
+def research_analyze(body: dict) -> dict:
+    stock_code = str(body.get("stock_code") or "").strip()
+    if not stock_code:
+        return {"error": "缺少股票代码", "status_code": 400}
+    try:
+        result = _dsa_client().submit_analysis(
+            stock_code,
+            stock_name=str(body.get("stock_name") or "").strip() or None,
+            report_type=str(body.get("report_type") or "detailed"),
+            analysis_phase=str(body.get("analysis_phase") or "auto"),
+        )
+    except DsaClientError as exc:
+        if exc.status_code == 409 and exc.payload.get("existing_task_id"):
+            return {
+                "task_id": exc.payload["existing_task_id"],
+                "status": "processing",
+                "message": "该股票已有分析任务，继续跟踪现有任务",
+                "duplicate": True,
+            }
+        return {"error": str(exc), "status_code": exc.status_code or 503}
+    return result
+
+
+def research_task(task_id: str) -> dict:
+    if not task_id:
+        return {"error": "缺少任务 ID", "status_code": 400}
+    try:
+        task = _dsa_client().get_task(task_id)
+        result = {"task": task}
+        if task.get("status") == "completed":
+            nested_result = task.get("result")
+            report = nested_result.get("report") if isinstance(nested_result, dict) else None
+            stock_code = nested_result.get("stock_code") if isinstance(nested_result, dict) else None
+            if not isinstance(report, dict):
+                report = _dsa_client().get_report(task_id)
+                stock_code = (report.get("meta") or {}).get("stock_code") or stock_code
+            RESEARCH_STORE.save(task_id, str(stock_code or ""), report)
+            result["report"] = report
+        return result
+    except DsaClientError as exc:
+        cached = RESEARCH_STORE.get(task_id)
+        if cached:
+            return {"task": {"task_id": task_id, "status": "completed", "progress": 100},
+                    "report": cached["report"], "cached": True}
+        return {"error": str(exc), "status_code": exc.status_code or 503}
+
+
+def research_latest(stock_code: str) -> dict:
+    if not stock_code:
+        return {"error": "缺少股票代码", "status_code": 400}
+    cached = RESEARCH_STORE.latest_for_stock(stock_code)
+    return {"record": cached}
+
+
+# ---------------------------------------------------------------------------
 # HTTP 服务
 # ---------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
@@ -512,6 +818,46 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, HTML_FILE.read_bytes(), "text/html; charset=utf-8")
             else:
                 self._send(404, b"backtest_web.html not found", "text/plain")
+        elif path == "/market":
+            if MARKET_HTML.exists():
+                self._send(200, MARKET_HTML.read_bytes(), "text/html; charset=utf-8")
+            else:
+                self._send(404, b"market_web.html not found", "text/plain")
+        elif path == "/static/lightweight-charts.js":
+            # 白名单单文件：本地内置图表库，避免依赖 CDN
+            f = STATIC_DIR / "lightweight-charts.js"
+            if f.exists():
+                self._send(200, f.read_bytes(), "application/javascript; charset=utf-8")
+            else:
+                self._send(404, b"lightweight-charts.js not found", "text/plain")
+        elif path == "/api/market/meta":
+            self._json(market_meta())
+        elif path == "/api/market/watchlist":
+            self._json(market_watchlist())
+        elif path == "/api/market/search":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._json(market_search(qs.get("q", [""])[0]))
+        elif path == "/api/market/quotes":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            raw = qs.get("symbols", [""])[0]
+            self._json(market_quotes([s for s in raw.split(",") if s] or None))
+        elif path == "/api/market/kline":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                n = int(qs.get("limit", ["260"])[0] or 260)
+            except ValueError:
+                n = 260
+            self._json(market_kline(qs.get("symbol", [""])[0], n))
+        elif path == "/api/research/health":
+            self._json(research_health())
+        elif path == "/api/research/task":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            result = research_task(qs.get("task_id", [""])[0])
+            self._json(result, result.pop("status_code", 200))
+        elif path == "/api/research/latest":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            result = research_latest(qs.get("stock_code", [""])[0])
+            self._json(result, result.pop("status_code", 200))
         elif path == "/api/schema":
             self._json({"groups": GROUP_ORDER, "fields": FIELDS})
         elif path == "/api/preset":
@@ -541,11 +887,11 @@ class Handler(BaseHTTPRequestHandler):
             names = sorted(p.stem for p in CONFIG_DIR.glob("*.json"))
             self._json(names)
         elif path == "/api/config":
-            name = self.path.split("name=", 1)[-1]
-            if not name.endswith(".json"):
-                name += ".json"
-            cfg = CONFIG_DIR / name
-            if cfg.exists():
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            cfg = _config_path(qs.get("name", [""])[0])
+            if cfg is None:
+                self._json({"error": "配置名不合法"}, 400)
+            elif cfg.exists():
                 self._json(json.loads(cfg.read_text(encoding="utf-8")))
             else:
                 self._json({"error": "配置不存在"}, 404)
@@ -571,17 +917,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"accepted": ok})
         elif path == "/api/tools/stop":
             self._json({"stopped": stop_tool()})
+        elif path == "/api/research/analyze":
+            result = research_analyze(body)
+            self._json(result, result.pop("status_code", 202))
         elif path == "/api/config":
-            name = str(body.get("name") or "").strip().replace(".json", "")
-            if not name:
-                self._json({"error": "缺少配置名"}, 400)
+            name = str(body.get("name") or "").strip()
+            cfg = _config_path(name)
+            if cfg is None:
+                self._json({"error": "配置名不合法"}, 400)
                 return
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            (CONFIG_DIR / f"{name}.json").write_text(
+            cfg.write_text(
                 json.dumps({"values": body.get("values") or {}}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-            self._json({"ok": True, "name": name})
+            self._json({"ok": True, "name": cfg.stem})
         else:
             self._json({"error": "not found"}, 404)
 

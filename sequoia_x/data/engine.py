@@ -259,37 +259,46 @@ class DataEngine:
             return 0
 
         scope = f"自选池 {len(tasks)} 只" if only_symbols is not None else f"{len(tasks)} 只（全市场）"
-        logger.info(f"需要更新 {scope}，单进程顺序拉取（慢但稳）...")
+        logger.info(f"需要更新 {scope}，单进程顺序拉取（每 100 只落库一次）...")
 
-        all_rows, fail_count = _bs_fetch_batch(tasks)
+        def _write_rows(all_rows: list) -> int:
+            df = pd.DataFrame(all_rows, columns=["symbol", "date", "open", "high", "low", "close", "volume", "turnover"])
+            for col in ["open", "high", "low", "close", "volume", "turnover"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df.dropna(subset=["close"])
+            df = df[df["volume"] > 0]
+            if df.empty:
+                return 0
+            with sqlite3.connect(self.db_path) as conn:
+                # INSERT OR REPLACE 原子覆盖 (symbol, date) 冲突行，不触碰本次未拉取的股票
+                conn.executemany(
+                    "INSERT OR REPLACE INTO stock_daily "
+                    "(symbol, date, open, high, low, close, volume, turnover) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    df.itertuples(index=False, name=None),
+                )
+                conn.commit()
+            return len(df)
+
+        # 分批拉取+落库：中断后重跑时任务清单按库内 MAX(date) 重建，只补缺的股票
+        batch_size = 100
+        written = 0
+        fail_count = 0
+        for i in range(0, len(tasks), batch_size):
+            all_rows, fails = _bs_fetch_batch(tasks[i:i + batch_size])
+            fail_count += fails
+            n = _write_rows(all_rows)
+            written += n
+            logger.info(
+                f"进度 {min(i + batch_size, len(tasks))}/{len(tasks)}，"
+                f"本批落库 {n} 条，失败 {fails} 只"
+            )
 
         if fail_count:
             logger.warning(f"sync_today_bulk: {fail_count} 只股票拉取失败（已跳过），可重跑补全")
 
-        if not all_rows:
-            logger.info("无新数据（可能非交易日或本次拉取全部失败）")
-            return 0
-
-        df = pd.DataFrame(all_rows, columns=["symbol", "date", "open", "high", "low", "close", "volume", "turnover"])
-        for col in ["open", "high", "low", "close", "volume", "turnover"]:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-        df = df.dropna(subset=["close"])
-        df = df[df["volume"] > 0]
-
-        count = len(df)
-        with sqlite3.connect(self.db_path) as conn:
-            # INSERT OR REPLACE 原子覆盖 (symbol, date) 冲突行，不触碰本次未拉取的股票
-            rows = df.itertuples(index=False, name=None)
-            conn.executemany(
-                "INSERT OR REPLACE INTO stock_daily "
-                "(symbol, date, open, high, low, close, volume, turnover) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rows,
-            )
-            conn.commit()
-
-        logger.info(f"sync_today_bulk: 写入 {count} 条数据")
-        return count
+        logger.info(f"sync_today_bulk: 共写入 {written} 条数据")
+        return written
 
     def backfill(self, symbols: list[str]) -> None:
         """通过 baostock 批量回填历史日 K 线数据（后复权）。
