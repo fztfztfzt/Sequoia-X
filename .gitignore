@@ -18,7 +18,7 @@ ENV/
 .kiro
 
 # 数据库文件与运行时产物（db/日志/备份）
-# 主库 sequoia_v2.db 体积大（430MB，远超 GitHub 单文件 100MB 限制），保持 git 排除；
+# 主库 sequoia_v2.db 体积大（393MB，远超 GitHub 单文件 100MB 限制），保持 git 排除；
 # 备份走本地/网盘（见 README 数据恢复一节）
 /data/*
 # 例外：每日行情增量快照（约 227KB/日，scripts/export_incremental.py 导出），纳入 git 供跨机重放

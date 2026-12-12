@@ -192,7 +192,7 @@ Sequoia-X/
 
 | 文件 | 说明 | 无备份时的替代方案 |
 |---|---|---|
-| `sequoia_v2.db` | 主库（历史 K 线，430MB，超出 GitHub 单文件限制） | `python main.py --backfill` 全量回填，或重放增量快照 |
+| `sequoia_v2.db` | 主库（历史 K 线，393MB，超出 GitHub 单文件限制） | `python main.py --backfill` 全量回填，或重放增量快照 |
 | `watchlist.txt` | 自选池 | 手工重建 |
 | `industry_map.json` | 行业映射缓存 | `python scripts/refresh_industry_map.py` 重建 |
 | `market_cap.json` | 市值缓存 | `python scripts/refresh_market_cap.py` 重建 |
