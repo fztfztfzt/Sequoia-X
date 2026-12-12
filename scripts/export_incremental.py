@@ -39,7 +39,10 @@ def export_day(db: Path, out_dir: Path, day: str) -> None:
         return
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{day.replace('-', '')}.csv.gz"
-    with gzip.open(out, "wt", encoding="utf-8", newline="") as fh:
+    # mtime=0 固定 gzip 头部时间戳：同一天重跑产出字节一致的快照，避免 git 里堆积等价 blob
+    with gzip.GzipFile(filename=str(out), mode="wb", mtime=0) as gz, io.TextIOWrapper(
+        gz, encoding="utf-8", newline=""
+    ) as fh:
         writer = csv.writer(fh)
         writer.writerow(COLUMNS)
         writer.writerows(rows)
