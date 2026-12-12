@@ -33,6 +33,14 @@ python main.py --backfill     # 回填模式：全市场历史K线一次性灌�
 | **LimitUpShakeout** | 涨停洗盘回踩确认 |
 | **UptrendLimitDown** | 上升趋势中的跌停反包 |
 | **RpsBreakout** | 欧奈尔 RPS 相对强度突破 |
+| **ZGeV7** | 超卖反转（生产主力）：J<20 + 连续3日缩量 + 距60日高回撤≥25% + 近5日无放量 + 36f 评分，强市日改买强势方向 |
+
+### 生产端纪律
+
+- **大盘闸门（默认关闭）**：`ZGeV7Strategy._INDEX_MA20_GATE=True` 时要求沪深300 收盘站上 MA20 才开仓。注意定档回测并未启用该过滤（`presets._new_backtester` 把 `market_ok` 覆盖成全 True），打开即偏离已验证配置，属可选防守开关。
+- **持仓卖出提醒**：`data/holdings.json` 维护成本与买入日，`main.py` 每次运行后按定档规则判定「盈利绿柱放量 / 月末盈利清仓」，命中即私聊推送 Kim。定档无止损，亏损持仓不提醒卖出。
+- **口径**：卖出判定走腾讯前复权日线；库内当日未落库时丢弃盘中准K线，避免量能误判。
+
 
 ---
 
@@ -180,14 +188,23 @@ Sequoia-X/
 
 ### 数据恢复
 
-`data/` 不入 git，换机时需从备份（本地/网盘）恢复以下文件到 `data/`：
+`data/` 不入 git（仅 `data/incremental/` 例外），换机时需从备份（本地/网盘）恢复以下文件到 `data/`：
 
 | 文件 | 说明 | 无备份时的替代方案 |
 |---|---|---|
-| `sequoia_v2.db` | 主库（历史 K 线，440MB+） | Web 工具箱「全量回填」（仅基础 K 线） |
+| `sequoia_v2.db` | 主库（历史 K 线，553MB，gzip 后 346MB，超出 GitHub 单文件限制） | `python main.py --backfill` 全量回填，或重放增量快照 |
 | `watchlist.txt` | 自选池 | 手工重建 |
 | `industry_map.json` | 行业映射缓存 | `python scripts/refresh_industry_map.py` 重建 |
 | `market_cap.json` | 市值缓存 | `python scripts/refresh_market_cap.py` 重建 |
+
+**行情增量快照**：每晚 full-sync 结束后由 `scripts/export_incremental.py` 导出当日全市场日线到
+`data/incremental/YYYYMMDD.csv.gz`（约 227KB/日，6,944 行），随 git 提交，可逐日重放：
+
+```bash
+python scripts/export_incremental.py                   # 导出库内最新交易日（夜间脚本自动调用）
+python scripts/export_incremental.py --date 2026-12-10  # 补导出漏跑的日期
+python scripts/export_incremental.py --import           # 把已有快照灌入主库（幂等 upsert）
+```
 
 `.env` 含密钥不入 git，需手工从旧机拷贝或重建。
 
