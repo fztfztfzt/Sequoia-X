@@ -1,4 +1,4 @@
-"""行情增量快照导出/导入，供 git 跟踪（主库 552MB 不进 git）。
+"""行情增量快照导出/导入，供 git 跟踪（主库 430MB 不进 git）。
 
 用法：
   python scripts/export_incremental.py                     # 导出库内最新交易日的全市场日线

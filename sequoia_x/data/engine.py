@@ -26,10 +26,6 @@ CREATE TABLE IF NOT EXISTS stock_daily (
 );
 """
 
-_CREATE_INDEX_SQL = """
-CREATE INDEX IF NOT EXISTS idx_symbol_date ON stock_daily (symbol, date);
-"""
-
 
 def _bs_fetch_batch(tasks: list) -> tuple[list, int]:
     """顺序批量拉取 baostock 数据（单进程调用，含容错）。
@@ -162,7 +158,6 @@ class DataEngine:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(_CREATE_TABLE_SQL)
-            conn.execute(_CREATE_INDEX_SQL)
             conn.commit()
         logger.info(f"数据库初始化完成：{self.db_path}")
 
@@ -185,8 +180,8 @@ class DataEngine:
 
     @staticmethod
     def _to_baostock_code(symbol: str) -> str:
-        """将纯数字代码转为 baostock 格式：6/9开头 -> sh，其余 -> sz。"""
-        prefix = "sh" if symbol.startswith(("6", "9")) else "sz"
+        """将纯数字代码转为 baostock 格式：5/6/9 开头 -> sh，其余 -> sz（5 段为沪市 ETF）。"""
+        prefix = "sh" if symbol.startswith(("5", "6", "9")) else "sz"
         return f"{prefix}.{symbol}"
 
     def _get_last_trade_date(self, days_back: int = 30) -> str:
@@ -476,11 +471,11 @@ class DataEngine:
             while rs.next():
                 row = rs.get_row_data()
                 code = row[0]           # "sh.600000" or "sz.000001"
-                status = row[4]         # "1" = 上市
-                stock_type = row[5]     # "1" = 股票
-                if status == "1" and stock_type == "1":
+                stock_type = row[4]     # "1" = 股票, "5" = ETF（baostock 字段顺序：ipoDate,outDate,type,status）
+                status = row[5]         # "1" = 上市
+                if status == "1" and stock_type in {"1", "5"}:
                     symbols.append(code.split(".")[1])  # 提取纯数字代码
-            logger.info(f"获取股票列表完成，共 {len(symbols)} 只")
+            logger.info(f"获取标的列表完成，共 {len(symbols)} 只（股票+ETF）")
             return symbols
         except Exception as e:
             logger.error(f"获取股票列表失败: {e}")
