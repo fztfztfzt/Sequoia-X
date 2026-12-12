@@ -197,18 +197,18 @@ Sequoia-X/
 | `industry_map.json` | 行业映射缓存 | `python scripts/refresh_industry_map.py` 重建 |
 | `market_cap.json` | 市值缓存 | `python scripts/refresh_market_cap.py` 重建 |
 
-**行情增量快照**：每晚 full-sync 结束后由 `scripts/export_incremental.py` 导出当日全市场日线到
-`data/incremental/YYYYMMDD.csv.gz`（约 227KB/日，6,944 行），随 git 提交，可逐日重放：
+**行情月快照**：git 里只保留**月粒度**快照，每月上传一次。夜间同步脚本导出上一个自然月到
+`data/incremental/monthly/YYYYMM.csv.gz`（3.8–5.1MB/月），快照字节稳定，同月重复运行不产生新提交：
 
 ```bash
-python scripts/export_incremental.py                   # 导出库内最新交易日（夜间脚本自动调用）
-python scripts/export_incremental.py --date 2026-12-10  # 补导出漏跑的日期
-python scripts/export_incremental.py --all-months       # 按月补档全部历史（36 个月，约 137MB）
-python scripts/export_incremental.py --import           # 把已有快照灌入主库（幂等 upsert，400 万行约 90 秒）
+python scripts/export_incremental.py --month 2026-11   # 导出指定整月（夜间脚本自动导出上月）
+python scripts/export_incremental.py --all-months      # 补齐全部已结束自然月（整月漏跑时手工补）
+python scripts/export_incremental.py --date 2026-12-10 # 需要单日快照时手工导出（不入 git）
+python scripts/export_incremental.py --import          # 把已有快照灌入主库（幂等 upsert，400 万行约 90 秒）
 ```
 
-`--all-months` 产出 `data/incremental/monthly/YYYYMM.csv.gz`（3.8–5.1MB/月，远低于 GitHub 单文件限制），
-`--import` 用 `rglob` 同时重放日快照与月快照；两者重叠的日期由 upsert 去重。
+2024-01 至今共 36 个月快照、约 137MB；`--import` 用 `rglob` 递归读取所有快照，
+重复日期由 upsert 去重。该目录为空时，先用 `--all-months`（需能连 baostock）或 `main.py --backfill` 重建。
 
 `.env` 含密钥不入 git，需手工从旧机拷贝或重建。
 
