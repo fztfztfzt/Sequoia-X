@@ -203,8 +203,12 @@ Sequoia-X/
 ```bash
 python scripts/export_incremental.py                   # 导出库内最新交易日（夜间脚本自动调用）
 python scripts/export_incremental.py --date 2026-12-10  # 补导出漏跑的日期
-python scripts/export_incremental.py --import           # 把已有快照灌入主库（幂等 upsert）
+python scripts/export_incremental.py --all-months       # 按月补档全部历史（36 个月，约 137MB）
+python scripts/export_incremental.py --import           # 把已有快照灌入主库（幂等 upsert，400 万行约 90 秒）
 ```
+
+`--all-months` 产出 `data/incremental/monthly/YYYYMM.csv.gz`（3.8–5.1MB/月，远低于 GitHub 单文件限制），
+`--import` 用 `rglob` 同时重放日快照与月快照；两者重叠的日期由 upsert 去重。
 
 `.env` 含密钥不入 git，需手工从旧机拷贝或重建。
 

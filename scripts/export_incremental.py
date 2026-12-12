@@ -3,11 +3,16 @@
 用法：
   python scripts/export_incremental.py                     # 导出库内最新交易日的全市场日线
   python scripts/export_incremental.py --date 2026-12-10   # 补导出指定交易日（漏跑时用）
-  python scripts/export_incremental.py --import            # 把 data/incremental/*.csv.gz 灌回主库
+  python scripts/export_incremental.py --month 2026-11     # 导出整月（历史补档用）
+  python scripts/export_incremental.py --all-months        # 按月导出全部历史
+  python scripts/export_incremental.py --import            # 把 data/incremental/ 下所有快照灌回主库
 
-产物：data/incremental/YYYYMMDD.csv.gz（约 100 KB/日），由 scripts/fullsync_nightly.ps1
-在每次 full-sync 之后自动调用。跨机重建：git clone 后执行 --import 重放增量，
-或直接 --backfill 拉全量历史（约 12 分钟）。
+产物：
+  data/incremental/YYYYMMDD.csv.gz        日快照，约 227KB/日，夜间同步后自动提交
+  data/incremental/monthly/YYYYMM.csv.gz  月快照，约 4MB/月，历史一次性补档
+
+跨机重建：git clone 后 --import 重放全部快照（约 400 万行，数分钟），
+或直接 --backfill 从 baostock 拉全量历史（约 12 分钟）。
 """
 
 import argparse
@@ -28,31 +33,47 @@ from sequoia_x.core.config import get_settings  # noqa: E402
 COLUMNS = ["symbol", "date", "open", "high", "low", "close", "volume", "turnover"]
 
 
-def export_day(db: Path, out_dir: Path, day: str) -> None:
+def _dump(db: Path, sql: str, params: tuple, out: Path, label: str) -> None:
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
-        rows = conn.execute(
-            f"SELECT {', '.join(COLUMNS)} FROM stock_daily WHERE date = ? ORDER BY symbol",
-            (day,),
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     if not rows:
-        print(f"{day} 库内无数据，跳过")
+        print(f"{label} 库内无数据，跳过")
         return
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{day.replace('-', '')}.csv.gz"
-    # mtime=0 固定 gzip 头部时间戳：同一天重跑产出字节一致的快照，避免 git 里堆积等价 blob
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # mtime=0 固定 gzip 头部时间戳：同一区间重跑产出字节一致，避免 git 里堆积等价 blob
     with gzip.GzipFile(filename=str(out), mode="wb", mtime=0) as gz, io.TextIOWrapper(
         gz, encoding="utf-8", newline=""
     ) as fh:
         writer = csv.writer(fh)
         writer.writerow(COLUMNS)
         writer.writerows(rows)
-    print(f"导出 {out}：{len(rows)} 行，{out.stat().st_size / 1024:.1f} KB")
+    print(f"导出 {out}：{len(rows)} 行，{out.stat().st_size / 1024 / 1024:.2f} MB")
+
+
+def export_day(db: Path, in_dir: Path, day: str) -> None:
+    _dump(
+        db,
+        f"SELECT {', '.join(COLUMNS)} FROM stock_daily WHERE date = ? ORDER BY symbol",
+        (day,),
+        in_dir / f"{day.replace('-', '')}.csv.gz",
+        day,
+    )
+
+
+def export_month(db: Path, in_dir: Path, month: str) -> None:
+    _dump(
+        db,
+        f"SELECT {', '.join(COLUMNS)} FROM stock_daily WHERE date LIKE ? ORDER BY date, symbol",
+        (f"{month}%",),
+        in_dir / "monthly" / f"{month.replace('-', '')}.csv.gz",
+        month,
+    )
 
 
 def import_all(db: Path, in_dir: Path) -> None:
-    files = sorted(in_dir.glob("*.csv.gz"))
+    files = sorted(in_dir.rglob("*.csv.gz"))
     if not files:
-        print(f"{in_dir} 下无增量文件")
+        print(f"{in_dir} 下无快照文件")
         return
     placeholders = ", ".join("?" * len(COLUMNS))
     total = 0
@@ -74,7 +95,9 @@ def import_all(db: Path, in_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="行情增量快照导出/导入（供 git 跟踪）")
     parser.add_argument("--date", help="导出日期 YYYY-MM-DD，缺省为库内最新交易日")
-    parser.add_argument("--import", dest="do_import", action="store_true", help="把增量文件灌回主库")
+    parser.add_argument("--month", help="导出整月 YYYY-MM（历史补档）")
+    parser.add_argument("--all-months", action="store_true", help="按月导出库内全部历史")
+    parser.add_argument("--import", dest="do_import", action="store_true", help="把快照灌回主库")
     args = parser.parse_args()
 
     db = Path(get_settings().db_path)
@@ -82,6 +105,19 @@ def main() -> None:
 
     if args.do_import:
         import_all(db, in_dir)
+        return
+
+    if args.all_months:
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            months = [
+                r[0] for r in conn.execute("SELECT DISTINCT substr(date, 1, 7) FROM stock_daily ORDER BY 1")
+            ]
+        for month in months:
+            export_month(db, in_dir, month)
+        return
+
+    if args.month:
+        export_month(db, in_dir, args.month)
         return
 
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
